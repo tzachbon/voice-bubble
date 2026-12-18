@@ -1,4 +1,5 @@
 'use strict';
+const { t3App } = require('./draft');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const path = require('node:path');
@@ -132,7 +133,7 @@ async function runAgent(req, { ask, capture, command, approve, signal, progress 
     signal.throwIfAborted();
     return found;
   };
-  if (/^t3(?:[ -]?code)?(?:\.exe)?$/i.test(target.app_name)) throw Error('No action');
+  if (t3App.test(target.app_name)) throw Error('No action');
   let previous;
   for (let step = 0; step <= 8; step++) {
     progress(previous ? 'checking result' : 'reading controls');

@@ -86,3 +86,30 @@ test('an unsuccessful T3 draft survives pause and can be saved by an explicit No
   assert.equal((await task(resumed,'Open notebook and just put the prompt there','c')).outcome,'note saved');
   assert.equal(saved,message);
 });
+
+test('focus T3 Nightly chat without changing the draft or trusting an ambiguous field', async () => {
+  for (const task of ['Click on the input in T3.', 'Please focus the T3 Code message box', 'Click an input in the T3 app']) {
+    assert.deepEqual(draftRequest(task), {target:'focus'});
+  }
+  for (const task of ['Do not click the input in T3','Click the input in T3 and send it','Click search in T3']) {
+    assert.notEqual(draftRequest(task)?.target,'focus');
+  }
+  for (const scenario of ['ok','ambiguous','changed','no effect','protected','other app']) {
+    const actions = [];
+    let reads = 0;
+    const command = async ([op,ref]) => {
+      if (op === 'list-windows') return [{id:'w-1',pid:2,title:reads && scenario==='changed'?'new':'chat',visible:true,accessible:true,
+        app_name:scenario==='other app'?'T3 Code impostor':'T3 Code (Nightly)'}];
+      if (op === 'snapshot') {
+        const node = {role:'textbox',ref_id:'@s'+(++reads)+':e3',name:'Message',value:'Existing draft',
+          protected:scenario==='protected',focused:actions.length>0 && scenario!=='no effect'};
+        return {tree:{children:scenario==='ambiguous'?[node,node]:[node]}};
+      }
+      actions.push([op,ref]);
+    };
+    const job = insertDraft(null,{focusOnly:true,command,signal:new AbortController().signal,progress(){},approve:async()=>true});
+    if (scenario==='ok') assert.equal((await job).outcome,'control verified');
+    else await assert.rejects(job);
+    assert.deepEqual(actions,['ok','no effect'].includes(scenario)?[['focus','@s2:e3']]:[]);
+  }
+});

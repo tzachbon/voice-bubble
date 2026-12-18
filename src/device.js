@@ -131,6 +131,10 @@ function localAgent(electron, win, settings, current, { reports, checkAccess = c
       approvedDraft = null;
       if (plan) {
         if (plan.target === 'blocked') return false;
+        if (plan.target === 'focus') {
+          approvedDraft = plan;
+          return confirm('Focus the T3 message box?', 'No text will be entered or sent.', 'Continue', signal);
+        }
         const prior = /what I (?:just )?said/i.test(req.task) ? req.previous : drafts.text || req.previous;
         approvedDraft = { target:plan.target, text:plan.text || prior };
         return confirm(plan.target === 'note' ? 'Save a text file and open Notepad?' : 'Draft in the current T3 chat?',
@@ -160,6 +164,15 @@ function localAgent(electron, win, settings, current, { reports, checkAccess = c
           : 'Saved the report in Diagnostics without a screenshot.';
       }
       const plan = approvedDraft;
+      if (plan?.target === 'focus') {
+        return typeDraft(null, {
+          command:desktop(binary,signal,guard), signal, progress, focusOnly:true,
+          approve: target => confirm('Focus the T3 message box?', target.title, 'Focus', signal),
+        }).catch(err => {
+          if (err.message === 'Draft unavailable') throw Error('No controls');
+          throw err;
+        });
+      }
       if (plan) {
         const text = plan.text;
         if (typeof text !== 'string' || !text.trim() || text.length > 12000 ||

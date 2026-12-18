@@ -10,8 +10,19 @@ function suggestion(text) {
   return /^(?:I prefer |I like my |My name is |Call me |Please remember (?:that )?I |Remember that I |אני מעדיפ[ה]? |קוראים לי )\S/i.test(text.trim()) ? text.trim() : '';
 }
 
+const t3App = /^t3(?:[ -]?code)?(?: \(nightly\))?(?:\.exe)?$/i;
+
+function focusRequest(task) {
+  const words = task.trim().replace(/^(?:(?:okay|ok|hey|please|can you|could you|would you|just)[, ]+)+/i, '')
+    .replace(/[.!?]+$/, '').replace(/\b(?:the|a|an|my|current|this)\s+/gi, '')
+    .replace(/\bt[ -]?(?:3|three)(?: code)?(?: app| application)?\b/i, 'T3')
+    .replace(/\b(?:chat |message |prompt |text )?(?:input(?: box| field)?|text ?box|text field|composer|prompt box|message box)\b/i, 'input');
+  return /^(?:click|focus|select|put (?:cursor|caret))(?: on| in| into)? (?:input (?:in|on|of) T3|T3 input)$/i.test(words);
+}
+
 // The words after the destination are data. Never feed them into the general action planner.
 function draftRequest(task) {
+  if (focusRequest(task)) return { target:'focus' };
   const s = task.trim().replace(/^(?:(?:okay|ok|hey|please|can you|could you|would you|just)[, ]+)+/i,'');
   const chat = /\b(?:t\s*(?:3|three)(?: code)?|(?:the |my )?agent(?:'s)? (?:chat|conversation|thread))\b/i;
   const note = /\bnote\s*(?:pad|book)\b/i;
@@ -46,11 +57,11 @@ function composer(node, found = []) {
   return found;
 }
 
-async function insertDraft(text, { command, signal, progress, approve }) {
+async function insertDraft(text, { command, signal, progress, approve, focusOnly = false }) {
   progress('finding window');
   const locate = async () => {
     const windows = (await command(['list-windows'])).filter(w => w.visible && w.accessible &&
-      /^w-[\w-]+$/.test(w.id) && /^t3(?:[ -]?code)?(?:\.exe)?$/i.test(w.app_name));
+      /^w-[\w-]+$/.test(w.id) && t3App.test(w.app_name));
     if (windows.length !== 1) throw Error('Draft unavailable');
     return windows[0];
   };
@@ -62,12 +73,29 @@ async function insertDraft(text, { command, signal, progress, approve }) {
     const snap = await command(['snapshot','--window-id',target.id,'-i','--compact']);
     const editors = composer(snap.tree);
     const candidates = editors.filter(e => /prompt|message|ask|composer|chat|follow.up/i.test(e.name));
-    const matches = candidates.length ? candidates : editors.filter(e => !e.name && e.focused);
+    const matches = candidates.length ? candidates : editors.filter(e => !e.name &&
+      (e.focused || (focusOnly && !/^document$/i.test(e.role))));
     if (matches.length !== 1) throw Error('Draft unavailable');
     return matches[0];
   };
   progress('reading controls');
   const editor = await inspect();
+  if (focusOnly) {
+    if (!await approve(target, editor, {action:'focus'})) throw Error('Cancelled');
+    const fresh = await inspect();
+    if (fresh.name !== editor.name || fresh.role !== editor.role) throw Error('Window changed');
+    signal.throwIfAborted();
+    if (!fresh.focused && !fresh.states?.focused) {
+      progress('using control');
+      await command(['focus', fresh.ref_id]);
+    }
+    progress('checking result');
+    const result = await inspect();
+    if (result.name !== editor.name || result.role !== editor.role || !(result.focused || result.states?.focused)) {
+      throw Error('Unverified');
+    }
+    return {outcome:'control verified', reply:'The T3 message box is focused.'};
+  }
   if (editor.value !== '') throw Error('Draft unavailable');
   if (!await approve(target,editor,{action:'type',text})) throw Error('Cancelled');
   const fresh = await inspect();
@@ -100,4 +128,4 @@ async function openNote(directory, text, signal) {
   return 'I saved a new text file in Voice Bubble’s Drafts folder and launched Notepad.';
 }
 
-module.exports = { draftRequest, insertDraft, openNote, suggestion };
+module.exports = { t3App, draftRequest, insertDraft, openNote, suggestion };

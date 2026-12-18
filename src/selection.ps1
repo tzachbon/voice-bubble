@@ -8,6 +8,36 @@ function Read-VoiceSelection {
     if ($element.Current.IsPassword) { return }
     $source = Get-Process -Id $element.Current.ProcessId
     if ($source.ProcessName -match '1password|bitwarden|keepass|dashlane|lastpass|voice bubble') { return }
+    # Chromium can leave focus on the window or an empty composer while a chat message is selected.
+    # Read the document of the foreground T3 window only. Never arm an edit from this fallback.
+    if ($source.ProcessName -match '^T3([ -]?Code)?( \(Nightly\))?$' -and
+        $element.Current.ControlType -ne [Windows.Automation.ControlType]::Document) {
+        Initialize-VoiceEdit
+        $hwnd = [VoiceEdit]::GetForegroundWindow()
+        $root = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
+        if ($root.Current.ProcessId -ne $source.Id) { return }
+        $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Document)
+        $doc = $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+        $pattern = $null
+        if ($doc -and !$doc.Current.IsOffscreen -and $doc.Current.ProcessId -eq $source.Id -and
+            $doc.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
+            $ranges = $pattern.GetSelection()
+            if ($ranges.Count -eq 1) {
+                $parent = $ranges[0].GetEnclosingElement()
+                if (!$parent) { return }
+                $secret = $parent.GetCurrentPropertyValue([Windows.Automation.AutomationElement]::IsPasswordProperty, $true)
+                if ($secret -isnot [bool] -or $secret) { return }
+                if (![Windows.Automation.Automation]::Compare($parent,$element)) {
+                    $text = $ranges[0].GetText(6001)
+                    if (![string]::IsNullOrWhiteSpace($text) -and $text.Length -le 6000 -and
+                        [VoiceEdit]::GetForegroundWindow() -eq $hwnd -and
+                        [Windows.Automation.Automation]::Compare($element,[Windows.Automation.AutomationElement]::FocusedElement)) {
+                        return @{app=$source.ProcessName; text=$text}
+                    }
+                }
+            }
+        }
+    }
     if ($element.Current.NativeWindowHandle -and $element.Current.ClassName -match '^(Edit|WindowsForms\d+\.EDIT\..+)$') {
         Initialize-VoiceEdit
         $handle = [IntPtr]$element.Current.NativeWindowHandle
@@ -51,6 +81,8 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class VoiceEdit {
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     static extern int GetClassName(IntPtr h, StringBuilder name, int length);
     [DllImport("user32.dll")]
