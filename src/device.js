@@ -1,5 +1,6 @@
 'use strict';
 const path = require('node:path');
+const run = require('node:util').promisify(require('node:child_process').execFile);
 const { draftRequest, insertDraft, openNote } = require('./draft');
 const { randomUUID } = require('node:crypto');
 const { validRequest, endpoint, runAgent, checkGames, complete, desktop } = require('./agent');
@@ -88,13 +89,27 @@ function deviceSession({ settings, current, approve, execute, reports, onProgres
   };
 }
 
-function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft } = {}) {
+// Match the native application, not a browser tab with “T3” in its title.
+async function findT3Window(signal) {
+  const mac = process.platform === 'darwin';
+  if (!mac && process.platform !== 'win32') return null;
+  const exe = mac ? '/usr/bin/osascript' : path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe');
+  const args = mac ? ['-l','JavaScript','-e',
+    "ObjC.import('CoreGraphics'); ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(17,0)).filter(w=>w.kCGWindowLayer===0 && /^T3([ -]?Code)?( \\(Nightly\\))?$/i.test(w.kCGWindowOwnerName)).map(w=>w.kCGWindowNumber).join(',')"]
+    : ['-NoProfile','-NonInteractive','-Command',
+      "Get-Process -Name 'T3*' | Where-Object { $_.ProcessName -match '^T3([ -]?Code)?( \\(Nightly\\))?$' -and $_.MainWindowHandle -ne 0 } | ForEach-Object { $_.MainWindowHandle.ToInt64() }"];
+  const result = await run(exe,args,{windowsHide:true,signal,timeout:3000}).catch(()=>null);
+  const id = result?.stdout.trim();
+  return /^[1-9]\d*$/.test(id) ? id : null;
+}
+
+function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, t3Window = findT3Window } = {}) {
   const { app, safeStorage, dialog, desktopCapturer, screen } = electron;
   const guard = settings.allowDuringGames === true ? signal => signal.throwIfAborted() : checkAccess;
   const binary = app.isPackaged
     ? path.join(process.resourcesPath, process.platform === 'win32' ? 'agent-desktop.exe' : 'agent-desktop')
     : path.join(__dirname, '../node_modules/agent-desktop/bin', 'agent-desktop-' + process.platform + '-' + process.arch + (process.platform === 'win32' ? '.exe' : ''));
-  let display;
+  let display, targetT3;
   let approvedDraft;
   const modelFor = req => settings.planComputer ? settings.planModel : req.mode === 'view' && settings.visionModel ? settings.visionModel : settings.model;
   const confirm = async (message, detail, button, signal, view = false) => {
@@ -113,9 +128,15 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
     await guard(signal);
     signal.throwIfAborted();
     if (!current()) throw Error('Session ended');
-    const screens = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1600, height: 1000 } });
+    const hwnd = targetT3 && await t3Window(signal);
+    if (targetT3 && !hwnd) throw Error('No such window');
     signal.throwIfAborted();
-    const source = screens.find(s => s.display_id === String(display.id));
+    const screens = await desktopCapturer.getSources({ types: [targetT3 ? 'window' : 'screen'], thumbnailSize: { width: 1600, height: 1000 } });
+    signal.throwIfAborted();
+    const source = targetT3 ? screens.find(s => s.id.startsWith('window:' + hwnd + ':'))
+      : screens.find(s => s.display_id === String(display.id));
+    if (targetT3 && (!source || source.thumbnail.isEmpty() || await t3Window(signal) !== hwnd)) throw Error('No such window');
+    signal.throwIfAborted();
     if (!current() || !source || source.thumbnail.isEmpty()) throw Error('No display');
     return source.thumbnail.toJPEG(83);
   }
@@ -125,7 +146,9 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
       if (req.mode !== 'capture') await guard(signal);
       if (signal.aborted || !current()) return false;
       const view = req.mode === 'view';
-      display = screen.getDisplayMatching(win.getBounds());
+      targetT3 = view && /\b(?:at|in|on|see|read|check|describe|summari[sz]e|show me|look into|inspect|view|what['’]s happening with)\s+(?:(?:the|my|this|um|uh|at)\W+){0,6}t[ -]?(?:3|three)\b|^\s*t[ -]?(?:3|three)\b/i.test(req.task);
+      display = view && screen.getDisplayNearestPoint
+        ? screen.getDisplayNearestPoint(screen.getCursorScreenPoint()) : screen.getDisplayMatching(win.getBounds());
       if (req.mode === 'capture') {
         return confirm('Save a local issue report?', req.task + '\n\nSave this description, recent events and one screenshot if available in Diagnostics on this device.', 'Save report', signal);
       }
@@ -142,7 +165,8 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         return confirm(plan.target === 'note' ? 'Save a text file and open Notepad?' : 'Draft in the current T3 chat?',
           approvedDraft.text || 'No draft', 'Continue', signal);
       }
-      const data = view ? 'one screenshot of ' + (display.label || 'display ' + display.id) : 'open window titles and selected app controls';
+      const data = targetT3 ? 'one screenshot of the T3 Code window'
+        : view ? 'one screenshot of ' + (display.label || 'display ' + display.id) : 'open window titles and selected app controls';
       return confirm(view ? 'Share one screenshot?' : 'Let the agent use your apps?',
         req.task + '\n\nShare ' + data + ' with ' + modelFor(req) + ' at ' + (settings.planComputer ? 'OpenAI via ChatGPT' : settings.apiBase) +
         '. A short reply goes to ' + (settings.voice === 'live' ? 'OpenAI' : new URL(settings.serverUrl).origin) + '. Hide the bubble to stop.',
