@@ -62,6 +62,29 @@ byId('voice').onchange = event => {
   }
   renderVoice();
 };
+let usageTimer;
+async function refreshUsage() {
+  const usage = await window.settings.liveUsage();
+  if (!usage) return;
+  for (const period of ['today', 'month']) {
+    const seconds = usage[period];
+    const minutes = Math.floor(seconds / 60);
+    const time = minutes >= 60 ? Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'm'
+      : minutes + 'm ' + String(seconds % 60).padStart(2, '0') + 's';
+    byId(period + 'Time').textContent = time;
+    byId(period + 'Cost').textContent = '$' + (Math.round(seconds / 12) / 100).toFixed(2);
+  }
+  byId('usageSummary').textContent = usage.month
+    ? 'GPT-Live · ~' + byId('monthCost').textContent + ' this month ›' : 'GPT-Live usage ›';
+  byId('usageNote').textContent = !usage.saved ? 'Local history unavailable. Totals may be incomplete.'
+    : usage.month ? 'Uses OpenAI’s audio time when available and estimates missing time. Calls count toward their start date.'
+    : 'No GPT-Live usage recorded here this month.';
+}
+byId('usageSummary').onclick = () => {
+  void refreshUsage();
+  byId('liveUsage').showModal();
+};
+byId('closeUsage').onclick = () => byId('liveUsage').close();
 let accountLoaded = false;
 async function showAccount(action) {
   const button = byId('signIn');
@@ -128,6 +151,11 @@ function choosePanel(name) {
   byId('reasoning').hidden = name !== 'reasoning';
   if (name === 'reasoning') showSource(byId('planComputer').checked);
   byId('voice').hidden = name !== 'voice';
+  clearInterval(usageTimer);
+  if (name === 'voice') {
+    void refreshUsage();
+    usageTimer = setInterval(refreshUsage, 5000);
+  }
   byId('memory').hidden = name !== 'memory';
   byId('assistant').hidden = name !== 'assistant';
   byId('provider').hidden = name !== 'provider';

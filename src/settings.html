@@ -55,6 +55,7 @@
       <section id="voice" hidden>
         <fieldset>
           <legend>Voice provider</legend>
+          <button type="button" id="usageSummary" aria-haspopup="dialog">GPT-Live usage ↗</button>
           <label><input type="radio" name="voice" id="selfVoice" checked>
             <span>Self-hosted<small>Your server runs speech recognition and playback.</small></span>
           </label>
@@ -71,6 +72,20 @@
         </div>
         <p id="voiceNote" class="hint">Both modes load the bubble from your server. Pause or close to end a call. GPT-Live asks before changing apps or saving a report.</p>
       </section>
+      <dialog id="liveUsage" aria-labelledby="usageTitle">
+        <div class="row"><h2 id="usageTitle">GPT-Live usage</h2>
+          <button type="button" id="closeUsage" aria-label="Close usage">×</button>
+        </div>
+        <table>
+          <thead><tr><th>On this device</th><th>Audio</th><th>Est. cost</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Today</th><td id="todayTime"></td><td id="todayCost"></td></tr>
+            <tr><th scope="row">This month</th><td id="monthTime"></td><td id="monthCost"></td></tr>
+          </tbody>
+        </table>
+        <p id="usageNote"></p>
+        <p>Audio costs $0.05/min, including time on mute. Each call includes a 15-second minimum. Other models and tools are billed separately.</p>
+      </dialog>
       <section id="reasoning" hidden>
         <div class="sources" role="group" aria-label="Reasoning providers">
           <button type="button" id="chatSource" aria-controls="chatOptions" aria-pressed="false">ChatGPT</button>

@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld('bubble', {
   onReview: cb => ipcRenderer.on('bubble:review', (_, token, pending = true) => cb(token, pending)),
   reason: (token,id,packet) => ipcRenderer.send('bubble:reason',token,id,packet),
   onReason: cb => ipcRenderer.on('bubble:reason-result',(_,token,id,part)=>cb(token,id,part)),
+  liveUsage: (token, seconds) => ipcRenderer.send('bubble:usage', token, seconds),
   liveAnswer: (token, offer) => {
     if (!canStartLive) return Promise.resolve(null);
     canStartLive = false;

@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('settings', {
   onPersonal: cb => ipcRenderer.on('settings:personal', (_, data) => cb(data)),
   dismiss: (key, text) => ipcRenderer.send('settings:dismiss', key, text),
   plan: action => ipcRenderer.invoke('settings:plan',action),
+  liveUsage: () => ipcRenderer.invoke('settings:live-usage'),
   get: () => ipcRenderer.invoke('settings:get'),
   previewOpacity: (value) => ipcRenderer.send('settings:opacity', value),
   check: (url) => ipcRenderer.invoke('settings:check', url),

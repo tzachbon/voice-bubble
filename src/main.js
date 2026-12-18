@@ -22,7 +22,7 @@ const log = event => {
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
 const {chatGPT,reasoningSession} = require('./chatgpt');
-let settingsFile, plan;
+let settingsFile, plan, meter;
 function account() {
   if (!plan) plan = chatGPT(path.join(app.getPath('userData'),'chatgpt.json'),
     require('electron').safeStorage, url=>require('electron').shell.openExternal(url));
@@ -60,6 +60,7 @@ function prepareReader() {
 function endDevice() {
   if (device) reports.record('session ended');
   device?.reasoning?.stop();
+  if (device?.live) meter.end(device.token);
   device?.live?.abort();
   device?.selection?.stop();
   device?.end();
@@ -285,8 +286,17 @@ ipcMain.handle('bubble:live', async (e, token, offer) => {
   const valid = () => current && current === device && token === current.token && trustedPage(e.sender, e.senderFrame);
   if (!valid()) return null;
   liveStartAllowed = false;
+  const frame = e.senderFrame;
   const answer = await liveAnswer(settings, require('electron').safeStorage, current, offer);
+  if (answer.sdp) {
+    meter.start(token, frame);
+    if (!valid()) meter.end(token);
+  }
   return valid() ? answer : null;
+});
+ipcMain.on('bubble:usage', (e, token, seconds) => {
+  if (bubble && e.sender === bubble.webContents && e.senderFrame === e.sender.mainFrame)
+    meter.update(token, e.senderFrame, seconds);
 });
 ipcMain.on('bubble:transcript', (e, token, role, text) => {
   if (device && token === device.token && trustedPage(e.sender, e.senderFrame) &&
@@ -392,6 +402,7 @@ ipcMain.handle('settings:plan', async (e,action) => {
   } finally { changingAccount=false; }
 });
 
+ipcMain.handle('settings:live-usage', e => fromSettings(e) ? meter.read() : null);
 ipcMain.handle('settings:get', (e) => {
   if (!fromSettings(e)) return null;
   const { encryptedKey, liveKey, ...publicSettings } = settings;
@@ -534,6 +545,7 @@ app.on('will-quit', () => globalShortcut.unregisterAll());
 
 app.whenReady().then(() => {
   if (isMac) app.dock.hide();
+  meter = require('./usage').liveUsage(path.join(app.getPath('userData'), 'live-usage.json'));
   settingsFile = path.join(app.getPath('userData'), 'settings.json');
   transcript = temporaryTranscript(path.join(app.getPath('userData'), 'Temp'), buildTrayMenu);
   reports = diagnostics(path.join(app.getPath('userData'), 'Diagnostics'), app.getVersion(), transcript);
