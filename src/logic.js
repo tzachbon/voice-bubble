@@ -7,7 +7,22 @@ const DEFAULTS = Object.freeze({
   serverUrl: '',
   hotkey: 'CommandOrControl+Shift+Space',
   launchAtLogin: true,
+  opacity: 100,
+  instructions: '',
+  computer: false,
+  apiBase: '',
+  model: '',
+  visionModel: '',
+  encryptedKey: '',
 });
+
+function preferences(input) {
+  return {
+    opacity: Number.isFinite(input?.opacity) ? Math.min(100, Math.max(35, Math.round(input.opacity))) : 100,
+    instructions: typeof input?.instructions === 'string' ? input.instructions.trim().slice(0, 1500) : '',
+    computer: input?.computer === true,
+  };
+}
 
 function parseServerUrl(input) {
   let url;
@@ -95,7 +110,7 @@ function loadSettings(file) {
   for (const key of Object.keys(DEFAULTS)) {
     if (typeof data[key] === typeof DEFAULTS[key]) out[key] = data[key];
   }
-  return out;
+  return { ...out, ...preferences(out) };
 }
 
 function saveSettings(file, settings) {
@@ -105,4 +120,4 @@ function saveSettings(file, settings) {
   fs.renameSync(tmp, file);
 }
 
-module.exports = { DEFAULTS, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings };
+module.exports = { DEFAULTS, preferences, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings };

@@ -14,11 +14,32 @@
   "build": {
     "appId": "app.voicebubble",
     "productName": "Voice Bubble",
-    "files": ["src/**", "assets/**"],
-    "win": { "target": "nsis" },
-    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true },
+    "files": [
+      "src/**",
+      "assets/**"
+    ],
+    "win": {
+      "extraResources": [{ "from": "node_modules/agent-desktop/bin/agent-desktop-win32-${arch}.exe", "to": "agent-desktop.exe" }],
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
     "mac": {
-      "target": [{ "target": "dmg", "arch": ["arm64", "x64"] }],
+      "extraResources": [
+        { "from": "node_modules/agent-desktop/bin/agent-desktop-darwin-${arch}", "to": "agent-desktop" },
+        { "from": "node_modules/agent-desktop/bin/agent-desktop-macos-helper-darwin-${arch}", "to": "agent-desktop-macos-helper" }
+      ],
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
       "category": "public.app-category.productivity",
       "identity": "-",
       "hardenedRuntime": true,
@@ -26,11 +47,13 @@
       "entitlementsInherit": "build/entitlements.mac.plist",
       "extendInfo": {
         "NSMicrophoneUsageDescription": "Voice Bubble uses the microphone to talk to your voice assistant.",
+        "NSScreenCaptureUsageDescription": "Share one screenshot with your chosen model when you approve a screen question.",
         "LSUIElement": true
       }
     }
   },
   "devDependencies": {
+    "agent-desktop": "1.4.1",
     "electron": "45.8.2",
     "electron-builder": "26.18.0"
   }

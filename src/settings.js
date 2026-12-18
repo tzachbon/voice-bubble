@@ -23,6 +23,18 @@ let isMac;
 let hotkey;
 let recording = false;
 let busy = false;
+const opacity = byId('opacity');
+function choosePanel(name) {
+  for (const tab of ['general', 'assistant', 'provider']) byId(tab + 'Tab').setAttribute('aria-pressed', String(tab === name));
+  for (const id of ['server', 'shortcut', 'appearance']) byId(id).hidden = name !== 'general';
+  byId('assistant').hidden = name !== 'assistant';
+  byId('provider').hidden = name !== 'provider';
+}
+for (const tab of ['general', 'assistant', 'provider']) byId(tab + 'Tab').onclick = () => choosePanel(tab);
+opacity.oninput = () => {
+  byId('percent').value = opacity.value + '%';
+  window.settings.previewOpacity(opacity.valueAsNumber);
+};
 
 function renderKeys(container, accelerator) {
   const names = {
@@ -59,6 +71,8 @@ function show(name) {
   byId('shortcut').hidden = name !== 'shortcut' && name !== 'settings';
   byId('practice').hidden = name !== 'ready';
   byId('progress').hidden = name === 'settings';
+  document.querySelector('nav').hidden = name !== 'settings';
+  if (name === 'settings') choosePanel('general');
   back.hidden = name === 'welcome' || name === 'settings';
   back.textContent = name === 'ready' ? 'Maybe later' : 'Back';
   setRecording(false);
@@ -116,7 +130,14 @@ back.addEventListener('click', () => {
   if (step === 'ready') return window.close();
   show(step === 'shortcut' ? 'server' : 'welcome');
 });
-server.addEventListener('input', () => { error.textContent = ''; });
+server.addEventListener('input', () => {
+  error.textContent = '';
+  if (step === 'settings' && (byId('instructions').value || byId('computer').checked)) {
+    byId('instructions').value = '';
+    byId('computer').checked = false;
+    error.textContent = 'Changing servers clears personal instructions and computer access. Close without saving to undo.';
+  }
+});
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -142,6 +163,10 @@ form.addEventListener('submit', async (event) => {
       const chosen = record.hidden ? accelerator.value.trim() : hotkey;
       const result = await window.settings.save({
         serverUrl: server.value.trim(), hotkey: chosen, launchAtLogin: byId('login').checked,
+        opacity: opacity.valueAsNumber, instructions: byId('instructions').value, computer: byId('computer').checked,
+        apiBase: byId('apiBase').value.trim(), model: byId('model').value.trim(),
+        visionModel: byId('visionModel').value.trim(),
+        key: byId('key').value.trim(), forget: byId('forget').checked,
       });
       if (!result.ok) error.textContent = result.error;
       else if (step === 'shortcut') {
@@ -163,6 +188,19 @@ window.settings.get().then((settings) => {
   hotkey = settings.hotkey;
   server.value = settings.serverUrl;
   byId('login').checked = settings.launchAtLogin;
+  opacity.value = settings.opacity;
+  byId('percent').value = opacity.value + '%';
+  byId('instructions').value = settings.instructions;
+  byId('computer').checked = settings.computer;
+  byId('apiBase').value = settings.apiBase;
+  byId('model').value = settings.model;
+  byId('visionModel').value = settings.visionModel;
+  byId('forgetLabel').hidden = !settings.hasKey;
+  if (settings.hasKey) byId('key').placeholder = 'Saved securely · Leave blank to keep';
+  byId('apiBase').oninput = () => {
+    if (settings.hasKey) byId('key').placeholder = byId('apiBase').value.trim() === settings.apiBase
+      ? 'Saved securely · Leave blank to keep' : 'New provider · Enter a new key if needed';
+  };
   byId('tray').textContent = isMac ? 'Find Settings in the menu bar.' : 'Find Settings in the system tray.';
   show(settings.onboarding ? 'welcome' : 'settings');
   error.textContent = settings.error;

@@ -31,7 +31,17 @@ On Windows, leave **Run Voice Bubble** selected when installation finishes. On m
 2. **Choose your shortcut.** Use Ctrl+Shift+Space on Windows or Cmd+Shift+Space on macOS, or choose **Change** and press another combination. **Type instead** accepts [Electron shortcuts](https://www.electronjs.org/docs/latest/api/accelerator) such as `Alt+F9`. Choose whether to launch at login and save. If the shortcut is taken, try another.
 3. **Say hello.** Press your shortcut or choose **Open bubble**. Allow microphone access when prompted. Press the shortcut again or Esc to end the conversation. **Maybe later** leaves the app in the tray or menu bar.
 
-Upgrades reuse your saved settings. If you close setup before saving, reopen it from **Settings**.
+Upgrades reuse your saved settings. Open **Settings** from the gear on a compatible bubble page or the tray. The visible bubble stays above ordinary windows. Exclusive fullscreen applications and system dialogs can cover it.
+
+**General** previews the opacity of the open bubble, from 35% to 100%. Closing without saving reverts the preview.
+
+**Assistant** stores up to 1,500 characters of personal instructions locally. Your voice server receives them when a new conversation connects. Only enter instructions you want that server to know.
+
+**Computer** enables an optional local agent, independent of the voice model. Set an OpenAI-compatible base URL such as `http://localhost:11434/v1` or an HTTPS endpoint, an action model and optionally a different vision model. Models must support Chat Completions. The vision model needs image input. The action model must follow JSON instructions. The API key is optional for local providers and protected with Electron safeStorage. Changing the provider clears the previous key. Changing server, agent or instructions ends the current session.
+
+Ask “What’s on my screen?” to share one image of the display containing the bubble. Ask “Type hello in the Slack message box” to use controls in an open app. A native confirmation shows your request and destination. Screenshots go directly to your chosen model. For actions it receives window titles and accessibility information for the selected app. Review each proposed change before allowing it. The voice server receives a short spoken result. Hiding the bubble stops pending work. It cannot undo actions already performed.
+
+The included agent-desktop helper operates on accessible controls, in one window per task. It cannot operate every app. Windows pauses desktop operations when it detects a game. On macOS, screen recording and accessibility permissions may be required. Only grant them to apps you trust.
 
 The tray or menu bar icon has:
 
@@ -49,7 +59,7 @@ The page is treated as untrusted:
 
 - no Node.js, `contextIsolation` and `sandbox` are on;
 - navigation and redirects outside the server's origin are blocked, and `window.open` is always denied;
-- the only permission granted is microphone (`media`, audio only) for the server's origin. Camera, notifications, geolocation and everything else are denied.
+- the only web permission granted is microphone (`media`, audio only) for the server's origin. The native app handles approved computer requests separately.
 
 ### Preload contract
 
@@ -59,6 +69,14 @@ The shell exposes exactly one object, `window.bubble`. Check for it before you u
 window.bubble.onShow(cb) // cb() runs each time the bubble is shown: connect the voice session.
 window.bubble.onHide(cb) // cb() runs each time the bubble is about to hide: disconnect and release the mic.
 window.bubble.hide()     // ask the shell to hide the bubble, for example on Escape.
+window.bubble.openSettings() // open the local settings window
+const device = await window.bubble.beginSession() // once the data channel opens
+// device contains instructions, computer (opt-in) and a session token. Keep the token on the device.
+if (device?.computer) {
+  const reply = await window.bubble.request(device.token, { id, mode, task })
+  // id is 32 lowercase hex digits, mode is "view" or "act", task is the spoken request.
+}
+window.bubble.endSession(device.token) // disconnect and cancel pending work
 ```
 
 - `onHide` callbacks run **before** the window hides. If a callback returns a promise, the shell waits for it, up to 800 ms, then hides anyway.

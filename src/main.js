@@ -1,7 +1,8 @@
 'use strict';
 const path = require('node:path');
 const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, screen, session, systemPreferences } = require('electron');
-const { DEFAULTS, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings } = require('./logic');
+const { DEFAULTS, preferences, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings } = require('./logic');
+const { localAgent, provider } = require('./device');
 
 const SIZE = 260;
 const MARGIN = 24;
@@ -22,6 +23,12 @@ let settingsWin = null;
 let onboarding = false;
 let state = 'hidden'; // 'hidden' | 'shown' | 'hiding'
 let askedMic = false;
+let device;
+
+function endDevice() {
+  device?.end();
+  device = null;
+}
 
 function setOrigin() {
   try { origin = parseServerUrl(settings.serverUrl).origin; } catch { origin = null; }
@@ -63,7 +70,7 @@ function createBubble() {
     backgroundColor: '#00000000',
     hasShadow: false,
     resizable: false,
-    movable: false,
+    movable: true,
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
@@ -78,8 +85,12 @@ function createBubble() {
       sandbox: true,
     },
   });
-  bubble.setAlwaysOnTop(true, 'floating');
+  bubble.setAlwaysOnTop(true, 'screen-saver');
+  if (isMac) bubble.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  bubble.setOpacity(settings.opacity / 100);
   const wc = bubble.webContents;
+  wc.on('did-start-navigation', () => endDevice());
+  wc.on('render-process-gone', endDevice);
   // Top-level navigations and redirects must stay on the configured origin.
   const guard = (e) => { if (e.isMainFrame && !sameOrigin(e.url, origin)) { e.preventDefault(); log('blocked navigation to', e.url); } };
   wc.on('will-navigate', guard);
@@ -109,6 +120,7 @@ async function showBubble() {
     await systemPreferences.askForMediaAccess('microphone');
   }
   state = 'shown';
+  bubble.setAlwaysOnTop(true, 'screen-saver');
   bubble.show();
   if (isMac) app.focus({ steal: true });
   bubble.focus();
@@ -120,6 +132,7 @@ async function showBubble() {
 function hideBubble() {
   if (!bubble || state !== 'shown') return Promise.resolve();
   state = 'hiding';
+  endDevice();
   return new Promise((resolve) => {
     const done = () => {
       clearTimeout(timer);
@@ -143,6 +156,29 @@ function toggleBubble() {
 
 ipcMain.on('bubble:request-hide', (e) => { if (bubble && e.sender === bubble.webContents) hideBubble(); });
 
+function trustedPage(wc, frame) {
+  return state === 'shown' && bubble?.isVisible() && wc === bubble.webContents && !!frame
+    && frame === wc.mainFrame && frame.url === bubbleUrl(settings.serverUrl).href;
+}
+ipcMain.on('bubble:settings', (e) => {
+  if (trustedPage(e.sender, e.senderFrame)) openSettings();
+});
+ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
+  if (!trustedPage(sender, senderFrame)) return null;
+  endDevice();
+  const session = localAgent(require('electron'), bubble, settings,
+    () => device === session && trustedPage(sender, senderFrame));
+  device = session;
+  return { token: device.token, instructions: settings.instructions, computer: settings.computer };
+});
+ipcMain.on('bubble:end', (e, token) => {
+  if (trustedPage(e.sender, e.senderFrame) && token === device?.token) endDevice();
+});
+ipcMain.handle('bubble:task', (e, token, request) => {
+  if (trustedPage(e.sender, e.senderFrame)) return device?.request(token, request);
+  return '';
+});
+
 // ---- settings window -----------------------------------------------------
 
 function openSettings() {
@@ -150,7 +186,7 @@ function openSettings() {
   onboarding = !origin;
   settingsWin = new BrowserWindow({
     width: onboarding ? 760 : 540,
-    height: 560,
+    height: onboarding ? 560 : 646,
     useContentSize: true,
     backgroundColor: '#10111e',
     titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
@@ -169,7 +205,10 @@ function openSettings() {
   });
   settingsWin.webContents.on('will-navigate', (e) => e.preventDefault());
   settingsWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  settingsWin.on('closed', () => { settingsWin = null; onboarding = false; });
+  settingsWin.on('closed', () => {
+    settingsWin = null; onboarding = false;
+    bubble?.setOpacity(settings.opacity / 100);
+  });
   settingsWin.loadFile(path.join(__dirname, 'settings.html'));
   log('settings window opened');
 }
@@ -177,8 +216,14 @@ function openSettings() {
 const fromSettings = (e) => settingsWin && e.sender === settingsWin.webContents
   && e.senderFrame === settingsWin.webContents.mainFrame;
 
-ipcMain.handle('settings:get', (e) => (fromSettings(e)
-  ? { ...settings, error: startupError, onboarding, isMac } : null));
+ipcMain.handle('settings:get', (e) => {
+  if (!fromSettings(e)) return null;
+  const { encryptedKey, ...publicSettings } = settings;
+  return { ...publicSettings, hasKey: !!encryptedKey, error: startupError, onboarding, isMac };
+});
+ipcMain.on('settings:opacity', (e, opacity) => {
+  if (fromSettings(e)) bubble?.setOpacity(preferences({ opacity }).opacity / 100);
+});
 
 ipcMain.handle('settings:check', async (e, input) => {
   if (!fromSettings(e)) return { error: 'Not allowed' };
@@ -202,6 +247,12 @@ ipcMain.handle('settings:save', async (e, values) => {
     return { ok: false, error: err.message };
   }
   const hotkey = String(values?.hotkey ?? '').trim();
+  let agent;
+  try {
+    agent = provider(settings, values, require('electron').safeStorage);
+  } catch {
+    return { ok: false, error: 'Check the Computer tab. Use HTTPS or localhost, a model ID and a valid key.' };
+  }
   const previous = origin && !startupError ? settings.hotkey : null;
   const restore = () => {
     globalShortcut.unregisterAll();
@@ -213,7 +264,8 @@ ipcMain.handle('settings:save', async (e, values) => {
   }
   const urlChanged = serverUrl !== settings.serverUrl;
   const launchAtLogin = typeof values.launchAtLogin === 'boolean' ? values.launchAtLogin : settings.launchAtLogin;
-  const next = { serverUrl, hotkey, launchAtLogin };
+  const next = { serverUrl, hotkey, launchAtLogin, ...preferences(values), ...agent };
+  const reconnect = urlChanged || ['computer', 'instructions', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
   try {
     saveSettings(settingsFile, next);
   } catch {
@@ -221,10 +273,15 @@ ipcMain.handle('settings:save', async (e, values) => {
     return { ok: false, error: 'Couldn’t save your settings. Check that your profile is writable and try again.' };
   }
   settings = next;
+  bubble?.setOpacity(settings.opacity / 100);
   setOrigin();
   applyLoginItem();
   startupError = '';
-  if (urlChanged && bubble) { await hideBubble(); loadBubblePage(); }
+  if (reconnect && bubble) {
+    endDevice();
+    await hideBubble();
+    if (urlChanged) loadBubblePage();
+  }
   if (!bubble && !onboarding) createBubble();
   buildTrayMenu();
   if (!onboarding) settingsWin?.close();
@@ -256,7 +313,7 @@ function buildTrayMenu() {
 
 app.on('second-instance', openSettings);
 app.on('window-all-closed', () => { /* stay in the tray */ });
-app.on('before-quit', () => { app.isQuitting = true; });
+app.on('before-quit', () => { app.isQuitting = true; endDevice(); });
 app.on('will-quit', () => globalShortcut.unregisterAll());
 
 app.whenReady().then(() => {

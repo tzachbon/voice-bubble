@@ -18,6 +18,11 @@
     <form novalidate>
       <h1 tabindex="-1"></h1>
       <p id="intro"></p>
+      <nav hidden aria-label="Settings sections">
+        <button type="button" id="generalTab" aria-pressed="true">General</button>
+        <button type="button" id="assistantTab" aria-pressed="false">Assistant</button>
+        <button type="button" id="providerTab" aria-pressed="false">Computer</button>
+      </nav>
       <div id="server" hidden>
         <label for="serverUrl">Server address</label>
         <input id="serverUrl" type="url" autocomplete="off" spellcheck="false" placeholder="https://your-server.example:8464">
@@ -39,6 +44,27 @@
         <div id="chosen"></div>
         <p>Try asking “What’s two plus two?”</p>
         <p class="hint" id="tray"></p>
+      </div>
+      <div id="appearance" hidden>
+        <div class="row"><label for="opacity">Bubble opacity</label><output for="opacity" id="percent"></output></div>
+        <input type="range" id="opacity" min="35" max="100" value="100">
+      </div>
+      <div id="assistant" hidden>
+        <label for="instructions">Custom instructions</label>
+        <textarea id="instructions" dir="auto" maxlength="1500" placeholder="Keep replies short. Speak Hebrew when I do. Call me Zach."></textarea>
+        <p class="hint" id="sharing">Sent to your voice server with each new conversation. Leave out passwords and private keys.</p>
+      </div>
+      <div id="provider" hidden>
+        <label class="login"><input id="computer" type="checkbox"> Enable the on-device agent</label>
+        <p class="hint">Approve screen or app access for each task. Your model gets the screenshot or app controls. A short answer goes to the voice server.</p>
+        <label for="apiBase">OpenAI-compatible base URL</label>
+        <input id="apiBase" type="url" placeholder="http://localhost:11434/v1" autocomplete="off" spellcheck="false">
+        <div class="models">
+          <div><label for="model">Action model</label><input id="model" placeholder="Model ID" autocomplete="off" spellcheck="false"></div>
+          <div><label for="visionModel">Vision model</label><input id="visionModel" placeholder="Same as action model" autocomplete="off" spellcheck="false"></div>
+        </div>
+        <label for="key">API key</label><input id="key" type="password" autocomplete="off" placeholder="Optional for local models">
+        <label id="forgetLabel" class="login" hidden><input id="forget" type="checkbox"> Remove saved key</label>
       </div>
       <p id="error" role="alert"></p>
       <div id="actions">

@@ -19,4 +19,8 @@ contextBridge.exposeInMainWorld('bubble', {
   onShow: (cb) => { if (typeof cb === 'function') showCbs.push(cb); },
   onHide: (cb) => { if (typeof cb === 'function') hideCbs.push(cb); },
   hide: () => ipcRenderer.send('bubble:request-hide'),
+  openSettings: () => ipcRenderer.send('bubble:settings'),
+  beginSession: () => ipcRenderer.invoke('bubble:begin'),
+  endSession: (token) => ipcRenderer.send('bubble:end', token),
+  request: (token, request) => ipcRenderer.invoke('bubble:task', token, request),
 });
