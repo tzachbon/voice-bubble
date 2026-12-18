@@ -193,7 +193,9 @@ nav button { padding: 6px 0 9px; font-weight: 550; color: var(--subtle); border-
 nav button[aria-pressed="true"] { color: white; border-color: var(--accent); }
 output { color: var(--accent); font-variant-numeric: tabular-nums; }
 #opacity { width: 100%; margin: 8px 0 0; accent-color: var(--accent); cursor: pointer; }
-#assistant textarea { height: 112px; }
+#assistant textarea { height: 84px; resize: none; }
+#assistant .hint { margin-top: 5px; font-size: 12px; }
+#assistant .login { margin-top: 13px; }
 textarea { width: 100%; resize: vertical; height: 184px; min-height: 80px; max-height: 200px; color: inherit; background: #111; font: inherit; padding: 12px; border: 1px solid #383838; border-radius: 8px; margin-top: 8px; }
 textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 

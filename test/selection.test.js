@@ -62,3 +62,64 @@ test('Windows reader transports UTF-8 and clears without accessing the live desk
     assert.equal(await reader.read(),null);
   } finally {reader.stop();}
 });
+
+test('a new selection is announced within 180ms without waiting for speech', async () => {
+  let selected = null;
+  const events = [];
+  const watcher = watchSelection(info => events.push(info), {read:async()=>selected,stop(){}});
+  try {
+    await tick();
+    selected = {app:'Editor',text:'new',format:'text'};
+    await new Promise(resolve=>setTimeout(resolve,180));
+    assert.equal(events.at(-1)?.app,'Editor');
+  } finally {watcher.stop();}
+});
+
+test('only an explicit edit can replace the same selected range, once', async () => {
+  const {editIntent} = require('../src/selection');
+  for (const question of ['Don’t rewrite this', 'Read this', 'What does rewrite this mean?', 'Rewrite this but do not edit it']) assert.equal(editIntent(question),false);
+  for (const instruction of ['Rewrite this clearly.', 'Fix the grammar', 'תתקן את זה']) assert.equal(editIntent(instruction),true);
+  const permissions = {selection:true, computer:true, handsFree:true, editSelection:true};
+  assert.equal(preferences(permissions).editSelection, true);
+  for (const flag of Object.keys(permissions)) assert.equal(preferences({...permissions,[flag]:false}).editSelection,false);
+  for (const change of [null, 'target', 'text', 'app', 'stop', 'cancel']) {
+    const value = {app:'Notes',text:'Original',target:'field1:2',format:'text'};
+    const writes = [];
+    const watcher = watchSelection(()=>{}, {read:async()=>({...value}),stop(){},replace:async(...args)=>!!writes.push(args)});
+    const id = 'f'.repeat(32);
+    try {
+      await tick();
+      assert.equal((await watcher.take(1)).target,undefined);
+      assert.equal(await watcher.take(1,{revisit:true}),null);
+      assert.equal(await watcher.replace(id,'Changed'),false);
+      const payload = await watcher.take(1,{id,instruction:'Rewrite this clearly.',revisit:true});
+      assert.equal(payload.text,'Original');
+      if (change === 'stop') watcher.stop();
+      else if (change === 'cancel') await watcher.replace(id,'');
+      else if (change) value[change] = 'different';
+      assert.equal(await watcher.replace('wrong','Changed'),false);
+      assert.equal(await watcher.replace(id,'Changed'),!change);
+      assert.equal(await watcher.replace(id,'Changed'),false);
+      assert.deepEqual(writes,change?[]:[['field1:2','Original','Changed']]);
+    } finally {watcher.stop();}
+  }
+});
+
+test('mute revokes an edit immediately while the game check is pending', async () => {
+  const writes = [];
+  const watcher = watchSelection(()=>{}, {
+    read: async()=>({app:'Editor',text:'before',format:'text',target:'box'}),
+    replace:async(...args)=>writes.push(args),stop(){}
+  });
+  try {
+    await tick();
+    const id = 'a'.repeat(32);
+    await watcher.take(1,{id,instruction:'Rewrite this.'});
+    let release;
+    const commit = watcher.replace(id,'after',()=>new Promise(resolve=>{release=resolve;}));
+    await watcher.replace(id,'',()=>assert.fail('cancellation must skip the guard'));
+    release();
+    assert.equal(await commit,false);
+    assert.deepEqual(writes,[]);
+  } finally {watcher.stop();}
+});

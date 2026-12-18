@@ -161,6 +161,7 @@ server.addEventListener('input', () => {
   if (step === 'settings' && (byId('selection').checked || byId('notes').value || byId('displayName').value || byId('instructions').value || byId('computer').checked)) {
     byId('notes').value = byId('displayName').value = byId('instructions').value = '';
     byId('selection').checked = false;
+    byId('editSelection').checked = false;
     byId('computer').checked = false;
     byId('handsFree').checked = false;
     byId('allowDuringGames').checked = false;
@@ -193,6 +194,7 @@ form.addEventListener('submit', async (event) => {
       const result = await window.settings.save({
         serverUrl: server.value.trim(), hotkey: chosen, launchAtLogin: byId('login').checked,
         selection: byId('selection').checked,
+        editSelection: byId('editSelection').checked,
         displayName: byId('displayName').value, memory: byId('notes').value, reviewed,
         opacity: opacity.valueAsNumber, instructions: byId('instructions').value, computer: byId('computer').checked,
         handsFree: byId('handsFree').checked,
@@ -224,6 +226,7 @@ window.settings.get().then((settings) => {
   opacity.value = settings.opacity;
   byId('percent').value = opacity.value + '%';
   byId('selection').checked = settings.selection === true;
+  byId('editSelection').checked = settings.editSelection === true;
   byId('displayName').value = settings.displayName;
   byId('notes').value = settings.memory;
   personal(settings);
@@ -238,6 +241,13 @@ window.settings.get().then((settings) => {
       byId('allowDuringGames').checked = false;
     });
   }
+  function updateEditing() {
+    const edit = byId('editSelection');
+    edit.disabled = !byId('selection').checked || !byId('computer').checked || !byId('handsFree').checked;
+    if (edit.disabled) edit.checked = false;
+  }
+  form.addEventListener('input', updateEditing);
+  updateEditing();
   byId('apiBase').value = settings.apiBase;
   byId('model').value = settings.model;
   byId('visionModel').value = settings.visionModel;

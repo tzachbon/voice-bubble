@@ -1,5 +1,5 @@
 'use strict';
-const { spawn, execFile } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -16,7 +16,7 @@ function normalize(value) {
 
 function nativeReader(platform) {
   const source = fs.readFileSync(path.join(__dirname, platform === 'win32' ? 'selection.ps1' : 'selection-mac.js'), 'utf8');
-  let child, pending, buffer = '';
+  let child, pending, warming, stopped = false, buffer = '';
   const finish = value => {
     if (!pending) return;
     const done = pending;
@@ -30,29 +30,20 @@ function nativeReader(platform) {
     buffer = '';
     finish(null);
   }
-  function read() {
+  function exchange(command) {
     if (pending) return Promise.resolve(null);
     return new Promise(resolve => {
-      // Cold Windows hosts may spend several seconds loading UI Automation.
-      // Startup runs in the background. Subsequent reads retain the short deadline.
-      const timer = setTimeout(stop, platform === 'win32' && !child ? 12000 : 1200);
+      const timer = setTimeout(stop, !child ? 12000 : command ? 3500 : 1200);
       pending = data => {
         clearTimeout(timer);
-        try { resolve(normalize(JSON.parse(data))); } catch { resolve(null); }
+        try { resolve(JSON.parse(data)); } catch { resolve(null); }
       };
-      if (platform === 'darwin') {
-        const proc = child = execFile('/usr/bin/osascript', ['-l','JavaScript','-e',source],
-          { maxBuffer:65536, timeout:1200 }, (err, data) => {
-            if (child !== proc) return;
-            child = null;
-            finish(err ? null : data);
-          });
-        return;
-      }
       if (!child) {
-        const exe = path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe');
-        const proc = child = spawn(exe, ['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',
-          Buffer.from(source, 'utf16le').toString('base64')], { windowsHide:true, stdio:['pipe','pipe','ignore'] });
+        const win = platform === 'win32';
+        const exe = win ? path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe') : '/usr/bin/osascript';
+        const args = win ? ['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',
+          Buffer.from(source, 'utf16le').toString('base64')] : ['-l','JavaScript','-e',source];
+        const proc = child = spawn(exe, args, { windowsHide:true, stdio:['pipe','pipe','ignore'] });
         const drop = () => { if (child === proc) stop(); };
         proc.once('error', drop);
         proc.once('exit', drop);
@@ -68,15 +59,33 @@ function nativeReader(platform) {
           }
         });
       }
-      child.stdin.write('read\n');
+      child.stdin.write((command === 'warm' ? 'warm' : command ? Buffer.from(JSON.stringify(command)).toString('base64') : 'read') + '\n');
     });
   }
-  return { read, stop };
+  return {
+    warm() { warming = exchange('warm').finally(() => { warming = null; }); },
+    async read() {
+      if (warming) await warming;
+      if (stopped) return null;
+      const raw = await exchange();
+      const value = normalize(raw);
+      if (value && raw.target) value.target = raw.target;
+      return value;
+    },
+    async replace(target, original, text) { return await exchange({target, original, text}) === true; },
+    stop() { stopped = true; stop(); },
+  };
+}
+
+function editIntent(text) {
+  return typeof text === 'string' && text.length <= 1000 &&
+    /^(?:please[ ,]+)?(?:(?:rewrite|rephrase|edit|shorten|proofread|translate|replace|correct|revise) (?:this|that|it|the (?:selection|selected text|highlighted text))\b|(?:fix|correct) (?:the |my )?(?:spelling|grammar|typos|punctuation)\b|make (?:this|it|the selection) (?:more |less |shorter|longer|clearer|formal|friendlier|concise|professional)|(?:תקן|תתקן|כתוב מחדש|תכתוב מחדש|שכתב|תשכתב|קצר|תקצר|תחליף|תרגם|תתרגם) (?:את )?(?:זה|הטקסט|הבחירה|השגיאות))/iu.test(text.trim()) &&
+    !/\b(?:don['’]?t|do not|instead|without (?:editing|changing|replacing)|cancel|never)\b|אל (?:ת|ל)/iu.test(text);
 }
 
 // Keep only a fingerprint between samples. Re-read on demand and never reuse a stale selection.
 function watchSelection(notify, reader = nativeReader(process.platform)) {
-  let closed = false, timer, last, consumed, pending, revision = 0;
+  let closed = false, writing = false, lease, timer, last, consumed, pending, revision = 0;
   function refresh() {
     if (closed) return Promise.resolve(null);
     if (pending) return pending;
@@ -84,9 +93,10 @@ function watchSelection(notify, reader = nativeReader(process.platform)) {
     pending = reader.read().catch(() => null).then(value => {
       pending = null;
       if (closed) return null;
-      timer = setTimeout(refresh, process.platform === 'darwin' ? 850 : 450);
+      timer = setTimeout(refresh, 85);
       const fingerprint = value && createHash('sha256').update(JSON.stringify(value)).digest('hex');
       if (fingerprint !== last) {
+        lease = null;
         last = fingerprint;
         consumed = false;
         notify(value ? {app:value.app, format:value.format, revision:++revision} : null);
@@ -97,15 +107,43 @@ function watchSelection(notify, reader = nativeReader(process.platform)) {
   }
   void refresh();
   return {
-    async take(id) {
-      if (closed || consumed || !last || revision !== id) return null;
+    async take(id, request = {}) {
+      const editing = editIntent(request.instruction) && /^[a-f0-9]{32}$/.test(request.id);
+      const revisit = editing && request.revisit === true;
+      if (lease && Date.now() >= lease.expires) lease = null;
+      if (closed || writing || (consumed && !revisit) || !last || revision !== id || lease) return null;
       const value = await refresh();
-      if (closed || consumed || !value || revision !== id) return null;
+      if (closed || writing || (consumed && !revisit) || !value || revision !== id || lease) return null;
       consumed = true;
-      notify(null);
-      return value;
+      if (editing && value.target) lease = { id:request.id, expires:Date.now()+30000 };
+      notify(null, id);
+      const {app,text,format} = value;
+      return {app,text,format};
+    },
+    async replace(id, text, checkAccess) {
+      if (!lease || lease.id !== id || closed) return false;
+      const ticket = lease;
+      if (typeof text !== 'string' || !text.trim() || text.length > 6000 || text.includes('\0')) {
+        lease = null;
+        return false;
+      }
+      if (checkAccess) {
+        try { await checkAccess(AbortSignal.timeout(4500)); }
+        catch { if (ticket === lease) lease = null; return false; }
+        if (closed || ticket !== lease) return false;
+      }
+      const value = await refresh();
+      if (closed || ticket !== lease) return false;
+      lease = null;
+      if (!value?.target || Date.now() >= ticket.expires || text === value.text) return false;
+      clearTimeout(timer);
+      writing = true;
+      const ok = await reader.replace(value.target, value.text, text).catch(() => false);
+      writing = false;
+      void refresh();
+      return !closed && ok === true;
     },
     stop() { closed = true; clearTimeout(timer); reader.stop(); },
   };
 }
-module.exports = { normalize, watchSelection, nativeReader };
+module.exports = { normalize, watchSelection, nativeReader, editIntent };

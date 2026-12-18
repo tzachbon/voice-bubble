@@ -57,7 +57,9 @@
         <textarea id="instructions" dir="auto" maxlength="1500" placeholder="Keep replies short. Speak Hebrew when I do. Call me Zach."></textarea>
         <p class="hint" id="sharing">Sent to your voice server with each new conversation. Leave out passwords and private keys.</p>
         <label class="login"><input id="selection" type="checkbox"> Include selected text with my next spoken request</label>
-        <p class="hint">While a call is open, the app checks your selection locally. Your voice model gets the text and app name once when you speak. This turn is read-only.</p>
+        <p class="hint">Checks locally while the bubble is open. Your next request shares the text and app name with your voice server.</p>
+        <label class="login"><input id="editSelection" type="checkbox"> Edit selected text by voice</label>
+        <p class="hint">Requires hands-free computer access. Try “Rewrite this more clearly.” Keep the selection in place.</p>
       </div>
       <section id="memory" hidden>
         <div id="suggestion" hidden>

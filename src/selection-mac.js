@@ -6,7 +6,8 @@ function attribute(element, name) {
   if ($.AXUIElementCopyAttributeValue(element, $(name), result) !== 0) return null;
   return result[0];
 }
-function run() {
+let pinned;
+function selection(edit) {
   if (!$.AXIsProcessTrusted()) return 'null';
   const source = $.NSWorkspace.sharedWorkspace.frontmostApplication;
   const app = ObjC.unwrap(source.localizedName);
@@ -23,5 +24,42 @@ function run() {
   if (!value || value.length > 6000 || pid !== $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier) return 'null';
   const fresh = attribute(ax, 'AXFocusedUIElement');
   if (!fresh || !$.CFEqual(field, fresh)) return 'null';
-  return JSON.stringify({app, text:ObjC.unwrap(value)});
+  const text = ObjC.unwrap(value);
+  if (!text.trim()) return 'null';
+  const range = attribute(field, 'AXSelectedTextRange');
+  if (!range) return edit ? 'null' : JSON.stringify({app, text});
+  if (!pinned || pinned.pid !== pid || !$.CFEqual(field,pinned.field) || !$.CFEqual(range,pinned.range)) {
+    pinned = {pid, field, range, id:ObjC.unwrap($.NSUUID.UUID.UUIDString)};
+  }
+  if (!edit) return JSON.stringify({app, text, target:pinned.id});
+  const writable = Ref();
+  if (pinned.id !== edit.target || text !== edit.original ||
+      $.AXUIElementIsAttributeSettable(field, $('AXSelectedText'), writable) || !writable[0] ||
+      $.AXUIElementSetAttributeValue(field, $('AXSelectedText'), $(edit.text))) return 'null';
+  pinned = null;
+  return 'true';
+}
+
+// Keep the element reference in this process. Only one request is in flight.
+function run() {
+  const input = $.NSFileHandle.fileHandleWithStandardInput;
+  const output = $.NSFileHandle.fileHandleWithStandardOutput;
+  while (true) {
+    const pool = $.NSAutoreleasePool.alloc.init;
+    let line = '';
+    while (!line.endsWith('\n')) {
+      const data = input.availableData;
+      if (!data.length) return;
+      line += ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, 4));
+    }
+    let reply = 'null';
+    try {
+      const edit = line === 'read\n' ? null : JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(
+        $.NSData.alloc.initWithBase64EncodedStringOptions($(line.trim()),0), 4)));
+      reply = selection(edit);
+    } catch {}
+    if (reply === 'null') pinned = null;
+    output.writeData($(reply + '\n').dataUsingEncoding(4));
+    pool.drain;
+  }
 }
