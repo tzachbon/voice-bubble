@@ -33,7 +33,9 @@ function nativeReader(platform) {
   function read() {
     if (pending) return Promise.resolve(null);
     return new Promise(resolve => {
-      const timer = setTimeout(stop, child ? 1100 : 3200);
+      // Cold Windows hosts may spend several seconds loading UI Automation.
+      // Startup runs in the background. Subsequent reads retain the short deadline.
+      const timer = setTimeout(stop, platform === 'win32' && !child ? 12000 : 1200);
       pending = data => {
         clearTimeout(timer);
         try { resolve(normalize(JSON.parse(data))); } catch { resolve(null); }
