@@ -195,10 +195,27 @@ ipcMain.handle('bubble:task', (e, token, request) => {
 
 // ---- settings window -----------------------------------------------------
 
+function showSettings() {
+  const win = settingsWin;
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  const { workArea } = bubble?.isVisible()
+    ? screen.getDisplayMatching(bubble.getBounds())
+    : screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const [width, height] = win.getSize();
+  win.setPosition(workArea.x + Math.max(0, Math.round((workArea.width - width) / 2)),
+    workArea.y + Math.max(0, Math.round((workArea.height - height) / 2)));
+  win.setAlwaysOnTop(true, 'screen-saver');
+  win.show();
+  win.moveTop();
+  win.focus();
+}
+
 function openSettings() {
-  if (settingsWin) return settingsWin.focus();
+  if (settingsWin) return showSettings();
   onboarding = !origin;
   settingsWin = new BrowserWindow({
+    show: false,
     width: onboarding ? 760 : 540,
     height: onboarding ? 560 : 646,
     useContentSize: true,
@@ -223,8 +240,10 @@ function openSettings() {
     settingsWin = null; onboarding = false;
     bubble?.setOpacity(settings.opacity / 100);
   });
+  settingsWin.once('ready-to-show', showSettings);
+  settingsWin.on('show', () => log('settings window opened'));
+  settingsWin.on('blur', () => settingsWin?.setAlwaysOnTop(false));
   settingsWin.loadFile(path.join(__dirname, 'settings.html'));
-  log('settings window opened');
 }
 
 const fromSettings = (e) => settingsWin && e.sender === settingsWin.webContents
