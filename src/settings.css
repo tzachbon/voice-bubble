@@ -1,13 +1,14 @@
+@font-face { font-family: Geist; font-weight: 100 900; src: url("../assets/geist.woff2") format("woff2"); font-display: swap; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 :empty:is(#intro, #error) { display: none; }
 :root {
   color-scheme: dark;
-  font: 15px/1.5 "Segoe UI Variable Text", -apple-system, system-ui, sans-serif;
-  background: #10111e;
-  color: #f6f5ff;
-  --subtle: #b6b7cf;
-  --accent: #b7acff;
+  font: 14px/1.5 Geist, -apple-system, system-ui, sans-serif;
+  background: #0a0a0a;
+  color: #fafafa;
+  --subtle: #a1a1a1;
+  --accent: #ededed;
   --line: #ffffff26;
 }
 body { margin: 0; }
@@ -24,7 +25,7 @@ main {
   overflow: hidden;
   text-align: center;
 }
-main::before {
+main:not([data-step="settings"])::before {
   content: "";
   position: absolute;
   z-index: -1;
@@ -102,7 +103,7 @@ main::before {
 @keyframes talk { 35% { transform: scaleY(.45); } 65% { transform: scaleY(1.12); } }
 form { width: min(100%, 410px); position: relative; }
 h1 {
-  font: 620 32px/1.15 "Segoe UI Variable Display", -apple-system, system-ui, sans-serif;
+  font: 620 32px/1.15 Geist, -apple-system, system-ui, sans-serif;
   letter-spacing: -.038em;
   margin: 0;
   outline: none;
@@ -118,14 +119,14 @@ input, button { font: inherit; color: inherit; }
 input[type="url"], #accelerator, #record {
   display: flex;
   width: 100%;
-  min-height: 48px;
+  min-height: 42px;
   margin-top: 7px;
-  background: #111321;
+  background: #0a0a0a;
   padding: 10px 14px;
-  border-radius: 11px;
-  border: 1px solid #ffffff3b;
+  border-radius: 8px;
+  border: 1px solid #383838;
 }
-input::placeholder { color: #8d90aa; }
+input::placeholder { color: #888; }
 button { cursor: pointer; border: 0; padding: 0; background: none; }
 button:focus-visible, input:focus-visible, #record[aria-pressed="true"] {
   outline: 2px solid var(--accent);
@@ -133,7 +134,7 @@ button:focus-visible, input:focus-visible, #record[aria-pressed="true"] {
 }
 button:disabled { opacity: .6; cursor: default; }
 #record { align-items: center; justify-content: space-between; gap: 8px; }
-#edit { font-size: 13px; color: #cac2ff; }
+#edit { font-size: 13px; color: #ededed; }
 #keys, #chosen { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 kbd {
   font-family: inherit;
@@ -142,8 +143,8 @@ kbd {
   padding: 3px 9px;
   border: 1px solid #ffffff36;
   border-radius: 6px;
-  background: linear-gradient(#36394f,#27293c);
-  box-shadow: 0 2px 0 #10111e, 0 3px 0 #ffffff35;
+  background: #222;
+  box-shadow: 0 2px 0 #0a0a0a, 0 3px 0 #ffffff35;
   overflow-wrap: anywhere;
 }
 #chosen { justify-content: center; margin: 24px auto 20px; }
@@ -156,19 +157,19 @@ kbd {
 #next {
   min-width: 176px;
   min-height: 45px;
-  border-radius: 11px;
+  border-radius: 8px;
   padding: 10px 22px;
-  background: #e6e1ff;
-  box-shadow: inset 0 1px white, 0 5px 24px #ab8aff20;
-  color: #201841;
+  background: #ededed;
+  box-shadow: inset 0 1px white, 0 1px 2px #0003;
+  color: #0a0a0a;
   font-weight: 650;
 }
-#next:hover:enabled { background: #f6f3ff; }
+#next:hover:enabled { background: #fff; }
 #next:active:enabled { transform: translateY(1px); }
 #back { color: var(--subtle); padding: 10px 0; }
 #back:hover, #record:hover #edit { color: white; }
 #progress { position: absolute; bottom: 22px; }
-#progress i { display: inline-block; width: 6px; height: 6px; background: #52536c; margin: 0 3px; border-radius: 6px; }
+#progress i { display: inline-block; width: 6px; height: 6px; background: #444; margin: 0 3px; border-radius: 6px; }
 [data-step="welcome"] #progress i:first-child,
 [data-step="server"] #progress i:nth-child(2),
 [data-step="shortcut"] #progress i:nth-child(3),
@@ -181,18 +182,18 @@ kbd {
   .pearl, .pearl i { animation: none; }
 }
 
-[data-step="settings"] { justify-content: flex-start; padding: 8px 32px 22px; overflow: visible; }
-[data-step="settings"] form { text-align: left; max-width: 100%; }
+[data-step="settings"] { justify-content: flex-start; padding: 14px 32px 22px; overflow: visible; }
+[data-step="settings"] form { width: 100%; text-align: left; max-width: 100%; display: flex; flex-direction: column; flex: 1; }
 [data-step="settings"] h1 { font-size: 26px; }
-[data-step="settings"] #server, [data-step="settings"] #shortcut, #appearance, #assistant { margin-top: 16px; }
-[data-step="settings"] #actions { justify-content: flex-end; margin-top: 16px; }
-[data-step="settings"] #next { min-height: 40px; min-width: 135px; }
+[data-step="settings"] #server, [data-step="settings"] #shortcut, #appearance, #assistant { margin-top: 22px; }
+[data-step="settings"] #actions { justify-content: flex-end; margin-top: auto; padding-top: 18px; border-top: 1px solid var(--line); }
+[data-step="settings"] #next { min-height: 36px; min-width: 115px; padding: 8px 15px; font-weight: 550; }
 nav { display: flex; gap: 24px; border-bottom: 1px solid var(--line); margin-top: 12px; }
 nav button { padding: 6px 0 9px; font-weight: 550; color: var(--subtle); border-bottom: 2px solid transparent; }
 nav button[aria-pressed="true"] { color: white; border-color: var(--accent); }
 output { color: var(--accent); font-variant-numeric: tabular-nums; }
 #opacity { width: 100%; margin: 8px 0 0; accent-color: var(--accent); cursor: pointer; }
-textarea { width: 100%; resize: vertical; height: 130px; min-height: 80px; max-height: 200px; color: inherit; background: #111321; font: inherit; padding: 12px; border: 1px solid #ffffff3b; border-radius: 11px; margin-top: 8px; }
+textarea { width: 100%; resize: vertical; height: 184px; min-height: 80px; max-height: 200px; color: inherit; background: #111; font: inherit; padding: 12px; border: 1px solid #383838; border-radius: 8px; margin-top: 8px; }
 textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 
@@ -200,7 +201,7 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; 
 #provider .login { margin-top: 12px; }
 #provider input:not([type="checkbox"]) {
   margin-top: 5px; min-height: 38px; width: 100%; color: inherit;
-  border-radius: 9px; background: #111321; border: 1px solid #ffffff3b; padding: 7px 12px;
+  border-radius: 9px; background: #111; border: 1px solid #383838; padding: 7px 12px;
 }
 #forgetLabel { font-size: 13px; color: var(--subtle); }
 .models { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
