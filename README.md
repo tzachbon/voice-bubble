@@ -37,6 +37,12 @@ Upgrades reuse your saved settings. Open **Settings** from the gear on a compati
 
 **Assistant** stores up to 1,500 characters of personal instructions locally. Your voice server receives them when a new conversation connects. Only enter instructions you want that server to know.
 
+**Memory** holds editable preferences and your most recent dictated prompt. Short statements such as “I prefer short answers” can produce a suggestion on compatible servers. Select **Add to preferences**, edit as needed and save. Dismiss skips the suggestion. Your preferred name, instructions and saved preferences are sent to your voice server when a new call starts. Changing servers clears them.
+
+On a compatible page, **Mute** silences your microphone while replies and tasks continue. **Pause** ends the call and cancels pending work. Resume starts a new call. **Minimize** leaves the controls and activity visible. **Close** returns the app to the tray.
+
+With computer access enabled, say “Put this in T3” followed by a prompt. Voice Bubble looks for a single accessible empty composer in the current T3 window and leaves the text unsent. It keeps one draft in memory until replaced, cleared, the server changes or the app quits. On Windows, “Put the prompt in Notepad” creates a separate text file under the app’s `Drafts` directory and opens it in Notepad. Clearing the draft leaves that file intact.
+
 **Computer** enables an optional local agent, independent of the voice model. Set an OpenAI-compatible base URL such as `http://localhost:11434/v1` or an HTTPS endpoint, an action model and optionally a different vision model. Models must support Chat Completions. The vision model needs image input. The action model must follow JSON instructions. The API key is optional for local providers and protected with Electron safeStorage. Changing the provider clears the previous key. Changing server, agent or instructions ends the current session.
 
 Ask “What’s on my screen?” to share one image of the display containing the bubble. Ask “Type hello in the Slack message box” to use controls in an open app. By default, a confirmation attached to the bubble shows your request and destination. Screenshots go directly to your chosen model. For actions it receives window titles and accessibility information for the selected app. In confirmation mode, review each proposed change before allowing it. The voice server receives a short spoken result. Hiding the bubble stops pending work. It cannot undo actions already performed.

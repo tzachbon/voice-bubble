@@ -21,6 +21,7 @@
       <nav hidden aria-label="Settings sections">
         <button type="button" id="generalTab" aria-pressed="true">General</button>
         <button type="button" id="assistantTab" aria-pressed="false">Assistant</button>
+        <button type="button" id="memoryTab" aria-pressed="false">Memory</button>
         <button type="button" id="providerTab" aria-pressed="false">Computer</button>
       </nav>
       <div id="server" hidden>
@@ -50,10 +51,25 @@
         <input type="range" id="opacity" min="35" max="100" value="100">
       </div>
       <div id="assistant" hidden>
+        <label for="displayName">What should I call you?</label>
+        <input id="displayName" maxlength="60" dir="auto" placeholder="Preferred name" autocomplete="off">
         <label for="instructions">Custom instructions</label>
         <textarea id="instructions" dir="auto" maxlength="1500" placeholder="Keep replies short. Speak Hebrew when I do. Call me Zach."></textarea>
         <p class="hint" id="sharing">Sent to your voice server with each new conversation. Leave out passwords and private keys.</p>
       </div>
+      <section id="memory" hidden>
+        <div id="suggestion" hidden>
+          <div class="row"><strong>Suggested memory</strong><button type="button" id="dismiss">Dismiss</button></div>
+          <p dir="auto" id="candidate"></p>
+          <button type="button" id="add">Add to preferences</button>
+        </div>
+        <label for="notes">Saved preferences</label>
+        <textarea id="notes" maxlength="1500" dir="auto" placeholder="One preference per line"></textarea>
+        <p class="hint">Only saved preferences go to your voice model on new calls. Edit or delete any line, then save. Suggestions stay unsaved until you add and save them.</p>
+        <div class="row"><label for="draft">Last dictated prompt</label><button type="button" id="clearDraft">Clear</button></div>
+        <textarea id="draft" readonly dir="auto" placeholder="Your latest T3 draft will appear here."></textarea>
+        <p class="hint">Available to copy until cleared, replaced or the app quits. Notepad creates a separate file.</p>
+      </section>
       <div id="provider" hidden>
         <label class="login"><input id="computer" type="checkbox"> Enable the on-device agent</label>
         <label class="login"><input id="handsFree" type="checkbox"> Hands-free access without confirmation</label>

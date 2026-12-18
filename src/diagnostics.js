@@ -9,6 +9,11 @@ const events = new Set([
   'blocked navigation to', 'blocked window.open', 'session started', 'session ended',
   'system echo cancellation', 'standard echo cancellation', 'voice error',
   'view', 'act', 'capture', 'prompt shown', 'cancelled', 'gaming pause', 'task failed',
+  'saving note', 'note saved', 'control verified', 'draft retained',
+  'text verified', 'no action', 'window unavailable', 'controls unavailable', 'invalid text', 'window changed',
+  'unverified', 'step limit', 'invalid response', 'provider failed', 'display unavailable', 'helper failed',
+  'reading screen', 'analyzing screen', 'finding window', 'reading controls', 'checking result',
+  'planning action', 'entering text', 'using control',
   'task complete', 'report saved', 'reply latency',
 ]);
 

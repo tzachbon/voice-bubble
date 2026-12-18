@@ -71,14 +71,49 @@ test('agent uses a live ref with stdin, rejects foreign refs, changed windows an
       },
       command: async (args, input) => {
         if (args[0] === 'list-windows') return [{ ...target }];
-        if (args[0] === 'snapshot') return { tree: { ref_id: '@s4:e1', role: 'textfield', name: 'Message' } };
+        if (args[0] === 'snapshot') return { tree: { ref_id: '@s4:e1', role: 'textfield', name: 'Message', value: writes.length ? 'hello' : '' } };
         writes.push([args, input]);
         target.title = 'Notes *';
       },
     });
-    if (scenario === 'ok') assert.equal(await action, 'Drafted.');
-    else if (scenario === 'refuse') assert.match(await action, /cancelled/);
+    if (scenario === 'ok') assert.equal(await action, 'I verified the text in the field.');
+    else if (scenario === 'refuse') await assert.rejects(action, /Cancelled/);
     else await assert.rejects(action);
     assert.deepEqual(writes, scenario === 'ok' ? [[['type', '@s4:e1', '--stdin'], 'hello']] : []);
   }
+});
+
+test('a reply before acting or after an ineffective click cannot be counted as completion', async () => {
+  for (const early of [true, false]) {
+    const events = [];
+    const steps = [{ window: 'w-4' }, { action: 'click', ref: '@s1:e1' }, { reply: 'Done.' }];
+    const session = deviceSession({
+      settings: config, current: () => true, approve: async () => true,
+      reports: { record: event => events.push(event) },
+      execute: (request, signal) => runAgent(request, {
+        signal, approve: async () => true, ask: async () => JSON.stringify(early ? { reply: 'Done.' } : steps.shift()),
+        command: async ([cmd]) => cmd === 'list-windows'
+          ? [{id:'w-4', visible:true, accessible:true, app_name:'Notes', title:'Notes', pid: 5}]
+          : { tree: { name:'Add', role:'button', ref_id:'@s1:e1' } },
+      }),
+    });
+    const answer = await session.request(session.token, {...req, detailed: true});
+    assert.equal(answer.outcome, early ? 'no action' : 'unverified');
+    assert.ok(!events.includes('task complete'));
+    assert.doesNotMatch(answer.reply, /Done/);
+  }
+});
+
+test('a changed checkbox can be verified independently of the model reply', async () => {
+  const replies = [{window:'w-1'},{action:'check',ref:'@s1:e1'},{reply:'Everything is done.'}];
+  let checked = false;
+  const result = await runAgent(req, {
+    signal, approve:async()=>true, ask:async()=>JSON.stringify(replies.shift()),
+    command:async ([op]) => {
+      if (op === 'list-windows') return [{id:'w-1',visible:true,accessible:true,app_name:'Notes'}];
+      if (op === 'check') checked = true;
+      return {tree:{role:'checkbox',name:'Show time',ref_id:'@s1:e1',checked}};
+    },
+  });
+  assert.equal(result.outcome,'control verified');
 });

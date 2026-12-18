@@ -1,5 +1,6 @@
 'use strict';
 const path = require('node:path');
+const { draftRequest, insertDraft, openNote } = require('./draft');
 const { randomUUID } = require('node:crypto');
 const { validRequest, endpoint, runAgent, checkGames, complete, desktop } = require('./agent');
 
@@ -22,7 +23,27 @@ function readKey(settings, storage) {
   return secret.key;
 }
 
-function deviceSession({ settings, current, approve, execute, reports }) {
+const failures = new Map([
+  ['Draft unavailable', ['draft retained', 'I couldn’t identify one empty T3 composer. Your draft is in Settings under Memory.']],
+  ['Missing draft', ['no action', 'I don’t have a prompt for this call. Say “Put this in T3” followed by your prompt.']],
+  ['Desktop action failed', ['helper failed', 'That app rejected the action. Check its accessibility permissions.']],
+  ['Gaming', ['gaming pause', 'Computer access is paused while a game is running. You can enable it in Settings under Computer.']],
+  ['No action', ['no action', 'I couldn’t identify a safe action. No control was used. Please name the app and control.']],
+  ['No such window', ['window unavailable', 'I couldn’t find an accessible window for that app. Open it and try again.']],
+  ['No controls', ['controls unavailable', 'I found the window but it exposed no accessible controls.']],
+  ['Unknown control', ['controls unavailable', 'I couldn’t match the requested control in that window.']],
+  ['Invalid text', ['invalid text', 'I couldn’t safely enter the requested text in that field.']],
+  ['Window changed', ['window changed', 'The window changed. I stopped to avoid using the wrong app.']],
+  ['Unverified', ['unverified', 'I tried the action but couldn’t verify the result. Please check the app.']],
+  ['Step limit', ['step limit', 'I reached the step limit and couldn’t verify the result.']],
+  ['Invalid answer', ['invalid response', 'The action model returned an unreadable response. Check the model in Computer settings.']],
+  ['Provider failed', ['provider failed', 'The model provider rejected the request. Check Computer settings.']],
+  ['No display', ['display unavailable', 'I couldn’t read this display. Check screen capture permissions.']],
+  ['Cancelled', ['cancelled', 'Action cancelled.']],
+  ['Desktop unavailable', ['helper failed', 'The desktop helper couldn’t complete that step. Check the app and accessibility permissions.']],
+]);
+
+function deviceSession({ settings, current, approve, execute, reports, onProgress }) {
   const token = randomUUID();
   const seen = new Set();
   const close = new AbortController();
@@ -37,21 +58,29 @@ function deviceSession({ settings, current, approve, execute, reports }) {
       busy = true;
       const started = Date.now();
       reports?.record(req.mode);
+      const finish = (outcome, reply) => {
+        reports?.record(outcome, Date.now() - started);
+        return req.detailed === true ? { outcome, reply } : reply;
+      };
+      const progress = phase => {
+        if (!current() || signal.aborted) return;
+        reports?.record(phase, Date.now() - started);
+        onProgress?.(token, req.id, phase);
+      };
       const signal = AbortSignal.any([close.signal, AbortSignal.timeout(150000)]);
       try {
         if (!await approve(req, signal) || !current() || signal.aborted) {
-          reports?.record('cancelled');
-          return 'Request cancelled.';
+          return finish('cancelled', 'Request cancelled.');
         }
-        const reply = await execute(req, signal);
-        reports?.record(signal.aborted || !current() ? 'cancelled' : 'task complete', Date.now() - started);
-        return current() && !signal.aborted ? reply.slice(0, 600) : '';
+        const reply = await execute(req, signal, progress);
+        if (!current() || signal.aborted) return finish('cancelled', '');
+        if (typeof reply === 'object') return finish(reply.outcome, reply.reply);
+        return finish(req.mode === 'act' ? 'text verified' : 'task complete', reply.slice(0, 600));
       } catch (e) {
-        reports?.record(signal.aborted ? 'cancelled' : e.message === 'Gaming' ? 'gaming pause' : 'task failed');
-        if (signal.aborted) return 'Computer task stopped.';
-        if (req.mode === 'capture') return 'I couldn’t save the report. Check your local storage.';
-        return e.message === 'Gaming' ? 'Computer access is paused while a game is running. You can enable it in Settings under Computer.'
-          : 'I couldn’t complete that task. Check the app, model and desktop permissions.';
+        if (signal.aborted || !current()) return finish('cancelled', 'Computer task stopped.');
+        if (req.mode === 'capture') return finish('task failed', 'I couldn’t save the report. Check your local storage.');
+        const failure = failures.get(e.message) || ['task failed', 'I couldn’t complete that task. Check the app, model and desktop permissions.'];
+        return finish(...failure);
       } finally {
         busy = false;
       }
@@ -59,13 +88,14 @@ function deviceSession({ settings, current, approve, execute, reports }) {
   };
 }
 
-function localAgent(electron, win, settings, current, { reports, checkAccess = checkGames } = {}) {
+function localAgent(electron, win, settings, current, { reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft } = {}) {
   const { app, safeStorage, dialog, desktopCapturer, screen } = electron;
   const guard = settings.allowDuringGames === true ? signal => signal.throwIfAborted() : checkAccess;
   const binary = app.isPackaged
     ? path.join(process.resourcesPath, process.platform === 'win32' ? 'agent-desktop.exe' : 'agent-desktop')
     : path.join(__dirname, '../node_modules/agent-desktop/bin', 'agent-desktop-' + process.platform + '-' + process.arch + (process.platform === 'win32' ? '.exe' : ''));
   let display;
+  let approvedDraft;
   const modelFor = req => req.mode === 'view' && settings.visionModel ? settings.visionModel : settings.model;
   const confirm = async (message, detail, button, signal) => {
     if (signal.aborted || !current()) return false;
@@ -88,7 +118,7 @@ function localAgent(electron, win, settings, current, { reports, checkAccess = c
     return source.thumbnail.toJPEG(83);
   }
   return deviceSession({
-    settings, current, reports,
+    settings, current, reports, onProgress,
     approve: async (req, signal) => {
       if (req.mode !== 'capture') await guard(signal);
       if (signal.aborted || !current()) return false;
@@ -97,13 +127,22 @@ function localAgent(electron, win, settings, current, { reports, checkAccess = c
       if (req.mode === 'capture') {
         return confirm('Save a local issue report?', req.task + '\n\nSave this description, recent events and one screenshot if available in Diagnostics on this device.', 'Save report', signal);
       }
+      const plan = req.mode === 'act' && draftRequest(req.task);
+      approvedDraft = null;
+      if (plan) {
+        if (plan.target === 'blocked') return false;
+        const prior = /what I (?:just )?said/i.test(req.task) ? req.previous : drafts.text || req.previous;
+        approvedDraft = { target:plan.target, text:plan.text || prior };
+        return confirm(plan.target === 'note' ? 'Save a text file and open Notepad?' : 'Draft in the current T3 chat?',
+          approvedDraft.text || 'No draft', 'Continue', signal);
+      }
       const data = view ? 'one screenshot of ' + (display.label || 'display ' + display.id) : 'open window titles and selected app controls';
       return confirm(view ? 'Share one screenshot?' : 'Let the agent use your apps?',
         req.task + '\n\nShare ' + data + ' with ' + modelFor(req) + ' at ' + settings.apiBase +
         '. A short reply goes to ' + new URL(settings.serverUrl).origin + '. Hide the bubble to stop.',
         view ? 'Share once' : 'Start task', signal);
     },
-    async execute(req, signal) {
+    async execute(req, signal, progress) {
       if (req.mode === 'capture') {
         let image, status = 'saved';
         try {
@@ -120,9 +159,33 @@ function localAgent(electron, win, settings, current, { reports, checkAccess = c
           ? 'Saved the report in Diagnostics. Screenshots are paused while gaming.'
           : 'Saved the report in Diagnostics without a screenshot.';
       }
+      const plan = approvedDraft;
+      if (plan) {
+        const text = plan.text;
+        if (typeof text !== 'string' || !text.trim() || text.length > 12000 ||
+            /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(text)) throw Error('Missing draft');
+        drafts.text = text;
+        drafts.changed?.();
+        await guard(signal);
+        signal.throwIfAborted();
+        if (plan.target === 'note') {
+          progress('saving note');
+          return { outcome:'note saved', reply:await writeNote(path.join(app.getPath('userData'),'Drafts'),text,signal) };
+        }
+        try {
+          return await typeDraft(text, {
+            command:desktop(binary,signal,guard), signal, progress,
+            approve: target => confirm('Insert draft into T3?', target.title + '\n\n' + text, 'Insert unsent', signal),
+          });
+        } catch (err) {
+          if (err.message === 'Cancelled') throw err;
+          reports?.record(failures.get(err.message)?.[0] || 'helper failed');
+          return { outcome:'draft retained', reply:'I couldn’t verify insertion in T3. Your draft is in Settings under Memory. You can say “Put the prompt in Notepad”.' };
+        }
+      }
       const key = readKey(settings, safeStorage);
       return runAgent(req, {
-        signal,
+        signal, progress,
         ask: messages => complete({ apiBase: settings.apiBase, model: modelFor(req), key }, messages, signal),
         command: desktop(binary, signal, guard),
         async capture() {

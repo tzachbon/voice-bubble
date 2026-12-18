@@ -29,6 +29,12 @@ let onboarding = false;
 let state = 'hidden'; // 'hidden' | 'shown' | 'hiding'
 let askedMic = false;
 let device;
+const { suggestion } = require('./draft');
+let pendingMemory = '';
+let latestDraft = '';
+function notifyPersonal() {
+  settingsWin?.webContents.send('settings:personal', { pendingMemory, latestDraft });
+}
 
 function endDevice() {
   if (device) reports.record('session ended');
@@ -170,14 +176,35 @@ function trustedPage(wc, frame) {
 ipcMain.on('bubble:settings', (e) => {
   if (trustedPage(e.sender, e.senderFrame)) openSettings();
 });
+ipcMain.on('bubble:compact', (e, compact) => {
+  if (!trustedPage(e.sender, e.senderFrame)) return;
+  const bounds = bubble.getBounds();
+  const height = compact === true ? 116 : SIZE;
+  const area = screen.getDisplayMatching(bounds).workArea;
+  bubble.setBounds({ ...bounds, y: Math.max(area.y, bounds.y + bounds.height - height), height });
+});
+ipcMain.on('bubble:suggest', (e, token, text) => {
+  if (!device || device.token !== token || !trustedPage(e.sender, e.senderFrame)) return;
+  const candidate = suggestion(text);
+  if (!candidate || pendingMemory || settings.memory.split('\n').includes(candidate)) return;
+  pendingMemory = candidate;
+  notifyPersonal();
+  e.sender.send('bubble:review', token);
+});
 ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
   if (!trustedPage(sender, senderFrame)) return null;
   endDevice();
+  const drafts = { text:latestDraft, changed() { latestDraft = this.text; notifyPersonal(); } };
   const session = localAgent(require('electron'), bubble, settings,
-    () => device === session && trustedPage(sender, senderFrame), { reports });
+    () => device === session && trustedPage(sender, senderFrame), {
+      reports, drafts, onProgress: (token, id, phase) => sender.send('bubble:progress', token, id, phase),
+    });
+  session.drafts = drafts;
   device = session;
   reports.record('session started');
-  return { token: device.token, instructions: settings.instructions, computer: settings.computer, diagnostics: true };
+  const instructions = [settings.instructions, settings.displayName && 'Preferred name: ' + settings.displayName,
+    settings.memory && 'Approved preferences:\n' + settings.memory].filter(Boolean).join('\n');
+  return { token: device.token, instructions, review: !!pendingMemory, computer: settings.computer, diagnostics: true };
 });
 ipcMain.on('bubble:metric', (e, token, event, ms) => {
   if (device && token === device.token && trustedPage(e.sender, e.senderFrame) &&
@@ -252,7 +279,17 @@ const fromSettings = (e) => settingsWin && e.sender === settingsWin.webContents
 ipcMain.handle('settings:get', (e) => {
   if (!fromSettings(e)) return null;
   const { encryptedKey, ...publicSettings } = settings;
-  return { ...publicSettings, hasKey: !!encryptedKey, error: startupError, onboarding, isMac, isWindows: process.platform === 'win32' };
+  return { ...publicSettings, pendingMemory, latestDraft, hasKey: !!encryptedKey, error: startupError, onboarding, isMac, isWindows: process.platform === 'win32' };
+});
+ipcMain.on('settings:dismiss', (e, key, text) => {
+  if (!fromSettings(e)) return;
+  if (key === 'memory' && text === pendingMemory) pendingMemory = '';
+  if (key === 'draft' && text === latestDraft) {
+    latestDraft = '';
+    if (device) device.drafts.text = '';
+  }
+  notifyPersonal();
+  if (device && !pendingMemory) bubble.webContents.send('bubble:review', device.token, false);
 });
 ipcMain.on('settings:opacity', (e, opacity) => {
   if (fromSettings(e)) bubble?.setOpacity(preferences({ opacity }).opacity / 100);
@@ -298,15 +335,18 @@ ipcMain.handle('settings:save', async (e, values) => {
   const urlChanged = serverUrl !== settings.serverUrl;
   const launchAtLogin = typeof values.launchAtLogin === 'boolean' ? values.launchAtLogin : settings.launchAtLogin;
   const next = { serverUrl, hotkey, launchAtLogin, ...preferences(values), ...agent };
+  if (urlChanged) Object.assign(next, { displayName:'', memory:'', instructions:'' });
   next.handsFree = keepAccess(settings, next, 'handsFree');
   next.allowDuringGames = process.platform === 'win32' && keepAccess(settings, next, 'allowDuringGames');
-  const reconnect = urlChanged || ['computer', 'handsFree', 'allowDuringGames', 'instructions', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
+  const reconnect = urlChanged || ['computer', 'handsFree', 'allowDuringGames', 'instructions', 'displayName', 'memory', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
   try {
     saveSettings(settingsFile, next);
   } catch {
     restore();
     return { ok: false, error: 'Couldn’t save your settings. Check that your profile is writable and try again.' };
   }
+  if (urlChanged || (values.reviewed === pendingMemory && pendingMemory)) pendingMemory = '';
+  if (urlChanged) latestDraft = '';
   settings = next;
   bubble?.setOpacity(settings.opacity / 100);
   setOrigin();

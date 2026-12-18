@@ -24,13 +24,39 @@ let hotkey;
 let recording = false;
 let busy = false;
 const opacity = byId('opacity');
+let reviewed = '';
+function personal({ pendingMemory, latestDraft }) {
+  byId('candidate').textContent = pendingMemory;
+  byId('suggestion').hidden = !pendingMemory || reviewed === pendingMemory;
+  byId('memoryTab').textContent = byId('suggestion').hidden ? 'Memory' : 'Memory •';
+  byId('draft').value = latestDraft;
+  byId('clearDraft').hidden = !latestDraft;
+}
+window.settings.onPersonal(personal);
+byId('dismiss').onclick = () => window.settings.dismiss('memory', byId('candidate').textContent);
+byId('clearDraft').onclick = () => window.settings.dismiss('draft', byId('draft').value);
+byId('add').onclick = () => {
+  const notes = byId('notes');
+  const candidate = byId('candidate').textContent;
+  const next = [notes.value.trim(), candidate].filter(Boolean).join('\n');
+  if (next.length > notes.maxLength) {
+    error.textContent = 'Remove a preference to make room first.';
+    return;
+  }
+  reviewed = candidate;
+  notes.value = next;
+  byId('suggestion').hidden = true;
+  notes.focus();
+};
+const panels = ['general', 'assistant', 'memory', 'provider'];
 function choosePanel(name) {
-  for (const tab of ['general', 'assistant', 'provider']) byId(tab + 'Tab').setAttribute('aria-pressed', String(tab === name));
+  for (const tab of panels) byId(tab + 'Tab').setAttribute('aria-pressed', String(tab === name));
   for (const id of ['server', 'shortcut', 'appearance']) byId(id).hidden = name !== 'general';
+  byId('memory').hidden = name !== 'memory';
   byId('assistant').hidden = name !== 'assistant';
   byId('provider').hidden = name !== 'provider';
 }
-for (const tab of ['general', 'assistant', 'provider']) byId(tab + 'Tab').onclick = () => choosePanel(tab);
+for (const tab of panels) byId(tab + 'Tab').onclick = () => choosePanel(tab);
 opacity.oninput = () => {
   byId('percent').value = opacity.value + '%';
   window.settings.previewOpacity(opacity.valueAsNumber);
@@ -132,12 +158,12 @@ back.addEventListener('click', () => {
 });
 server.addEventListener('input', () => {
   error.textContent = '';
-  if (step === 'settings' && (byId('instructions').value || byId('computer').checked)) {
-    byId('instructions').value = '';
+  if (step === 'settings' && (byId('notes').value || byId('displayName').value || byId('instructions').value || byId('computer').checked)) {
+    byId('notes').value = byId('displayName').value = byId('instructions').value = '';
     byId('computer').checked = false;
     byId('handsFree').checked = false;
     byId('allowDuringGames').checked = false;
-    error.textContent = 'Changing servers clears personal instructions and computer access. Close without saving to undo.';
+    error.textContent = 'Changing servers clears saved preferences, instructions and computer access. Close without saving to undo.';
   }
 });
 
@@ -165,6 +191,7 @@ form.addEventListener('submit', async (event) => {
       const chosen = record.hidden ? accelerator.value.trim() : hotkey;
       const result = await window.settings.save({
         serverUrl: server.value.trim(), hotkey: chosen, launchAtLogin: byId('login').checked,
+        displayName: byId('displayName').value, memory: byId('notes').value, reviewed,
         opacity: opacity.valueAsNumber, instructions: byId('instructions').value, computer: byId('computer').checked,
         handsFree: byId('handsFree').checked,
         allowDuringGames: byId('allowDuringGames').checked,
@@ -194,6 +221,9 @@ window.settings.get().then((settings) => {
   byId('login').checked = settings.launchAtLogin;
   opacity.value = settings.opacity;
   byId('percent').value = opacity.value + '%';
+  byId('displayName').value = settings.displayName;
+  byId('notes').value = settings.memory;
+  personal(settings);
   byId('instructions').value = settings.instructions;
   byId('computer').checked = settings.computer;
   byId('handsFree').checked = settings.handsFree === true;
