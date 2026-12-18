@@ -3,6 +3,7 @@ const path = require('node:path');
 const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, screen, session, systemPreferences } = require('electron');
 const { DEFAULTS, preferences, keepAccess, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings } = require('./logic');
 const { localAgent, provider } = require('./device');
+const { watchSelection } = require('./selection');
 const { diagnostics } = require('./diagnostics');
 
 const SIZE = 260;
@@ -38,6 +39,7 @@ function notifyPersonal() {
 
 function endDevice() {
   if (device) reports.record('session ended');
+  device?.selection?.stop();
   device?.end();
   device = null;
 }
@@ -134,9 +136,12 @@ async function showBubble() {
   }
   state = 'shown';
   bubble.setAlwaysOnTop(true, 'screen-saver');
-  bubble.show();
-  if (isMac) app.focus({ steal: true });
-  bubble.focus();
+  if (settings.selection) bubble.showInactive();
+  else {
+    bubble.show();
+    if (isMac) app.focus({ steal: true });
+    bubble.focus();
+  }
   if (!bubble.webContents.isLoading()) bubble.webContents.send('bubble:show');
   log('bubble shown');
 }
@@ -176,6 +181,21 @@ function trustedPage(wc, frame) {
 ipcMain.on('bubble:settings', (e) => {
   if (trustedPage(e.sender, e.senderFrame)) openSettings();
 });
+ipcMain.on('bubble:layout', (e, count, compact) => {
+  if (!trustedPage(e.sender, e.senderFrame) || !Number.isInteger(count) || count < 0 || count > 3) return;
+  const bounds = bubble.getBounds();
+  const area = screen.getDisplayMatching(bounds).workArea;
+  const width = Math.min(area.width, 404 + 44 * count);
+  const height = Math.min(area.height, compact === true ? 134 : SIZE);
+  bubble.setBounds({ x: Math.max(area.x, Math.min(area.x + area.width, bounds.x + bounds.width) - width),
+    y: Math.max(area.y, Math.min(area.y + area.height, bounds.y + bounds.height) - height), width, height });
+});
+ipcMain.handle('bubble:selection', async (e, token, revision) => {
+  if (!device?.selection || token !== device.token || !trustedPage(e.sender, e.senderFrame)) return null;
+  const current = device;
+  const result = await current.selection.take(revision);
+  return device === current && trustedPage(e.sender, e.senderFrame) ? result : null;
+});
 ipcMain.on('bubble:compact', (e, compact) => {
   if (!trustedPage(e.sender, e.senderFrame)) return;
   const bounds = bubble.getBounds();
@@ -201,10 +221,15 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
     });
   session.drafts = drafts;
   device = session;
+  if (settings.selection && ['win32','darwin'].includes(process.platform)) {
+    session.selection = watchSelection(info => {
+      if (device === session && trustedPage(sender, senderFrame)) sender.send('bubble:selection-info', session.token, info);
+    });
+  }
   reports.record('session started');
   const instructions = [settings.instructions, settings.displayName && 'Preferred name: ' + settings.displayName,
     settings.memory && 'Approved preferences:\n' + settings.memory].filter(Boolean).join('\n');
-  return { token: device.token, instructions, review: !!pendingMemory, computer: settings.computer, diagnostics: true };
+  return { token: device.token, instructions, selection: !!session.selection, review: !!pendingMemory, computer: settings.computer, diagnostics: true };
 });
 ipcMain.on('bubble:metric', (e, token, event, ms) => {
   if (device && token === device.token && trustedPage(e.sender, e.senderFrame) &&
@@ -335,10 +360,10 @@ ipcMain.handle('settings:save', async (e, values) => {
   const urlChanged = serverUrl !== settings.serverUrl;
   const launchAtLogin = typeof values.launchAtLogin === 'boolean' ? values.launchAtLogin : settings.launchAtLogin;
   const next = { serverUrl, hotkey, launchAtLogin, ...preferences(values), ...agent };
-  if (urlChanged) Object.assign(next, { displayName:'', memory:'', instructions:'' });
+  if (urlChanged) Object.assign(next, { displayName:'', memory:'', instructions:'', selection:false });
   next.handsFree = keepAccess(settings, next, 'handsFree');
   next.allowDuringGames = process.platform === 'win32' && keepAccess(settings, next, 'allowDuringGames');
-  const reconnect = urlChanged || ['computer', 'handsFree', 'allowDuringGames', 'instructions', 'displayName', 'memory', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
+  const reconnect = urlChanged || ['selection', 'computer', 'handsFree', 'allowDuringGames', 'instructions', 'displayName', 'memory', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
   try {
     saveSettings(settingsFile, next);
   } catch {

@@ -10,6 +10,7 @@ const DEFAULTS = Object.freeze({
   opacity: 100,
   instructions: '',
   displayName: '',
+  selection: false,
   memory: '',
   computer: false,
   handsFree: false,
@@ -23,6 +24,7 @@ const DEFAULTS = Object.freeze({
 function preferences(input) {
   return {
     opacity: Number.isFinite(input?.opacity) ? Math.min(100, Math.max(35, Math.round(input.opacity))) : 100,
+    selection: input?.selection === true,
     displayName: typeof input?.displayName === 'string' ? input.displayName.trim().slice(0, 60) : '',
     memory: typeof input?.memory === 'string' ? input.memory.trim().slice(0, 1500) : '',
     instructions: typeof input?.instructions === 'string' ? input.instructions.trim().slice(0, 1500) : '',

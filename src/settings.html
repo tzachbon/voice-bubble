@@ -56,6 +56,8 @@
         <label for="instructions">Custom instructions</label>
         <textarea id="instructions" dir="auto" maxlength="1500" placeholder="Keep replies short. Speak Hebrew when I do. Call me Zach."></textarea>
         <p class="hint" id="sharing">Sent to your voice server with each new conversation. Leave out passwords and private keys.</p>
+        <label class="login"><input id="selection" type="checkbox"> Include selected text with my next spoken request</label>
+        <p class="hint">While a call is open, the app checks your selection locally. Your voice model gets the text and app name once when you speak. This turn is read-only.</p>
       </div>
       <section id="memory" hidden>
         <div id="suggestion" hidden>

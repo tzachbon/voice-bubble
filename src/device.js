@@ -173,6 +173,7 @@ function localAgent(electron, win, settings, current, { reports, checkAccess = c
           return { outcome:'note saved', reply:await writeNote(path.join(app.getPath('userData'),'Drafts'),text,signal) };
         }
         try {
+          progress('drafting in T3');
           return await typeDraft(text, {
             command:desktop(binary,signal,guard), signal, progress,
             approve: target => confirm('Insert draft into T3?', target.title + '\n\n' + text, 'Insert unsent', signal),

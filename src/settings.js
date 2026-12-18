@@ -158,8 +158,9 @@ back.addEventListener('click', () => {
 });
 server.addEventListener('input', () => {
   error.textContent = '';
-  if (step === 'settings' && (byId('notes').value || byId('displayName').value || byId('instructions').value || byId('computer').checked)) {
+  if (step === 'settings' && (byId('selection').checked || byId('notes').value || byId('displayName').value || byId('instructions').value || byId('computer').checked)) {
     byId('notes').value = byId('displayName').value = byId('instructions').value = '';
+    byId('selection').checked = false;
     byId('computer').checked = false;
     byId('handsFree').checked = false;
     byId('allowDuringGames').checked = false;
@@ -191,6 +192,7 @@ form.addEventListener('submit', async (event) => {
       const chosen = record.hidden ? accelerator.value.trim() : hotkey;
       const result = await window.settings.save({
         serverUrl: server.value.trim(), hotkey: chosen, launchAtLogin: byId('login').checked,
+        selection: byId('selection').checked,
         displayName: byId('displayName').value, memory: byId('notes').value, reviewed,
         opacity: opacity.valueAsNumber, instructions: byId('instructions').value, computer: byId('computer').checked,
         handsFree: byId('handsFree').checked,
@@ -221,6 +223,7 @@ window.settings.get().then((settings) => {
   byId('login').checked = settings.launchAtLogin;
   opacity.value = settings.opacity;
   byId('percent').value = opacity.value + '%';
+  byId('selection').checked = settings.selection === true;
   byId('displayName').value = settings.displayName;
   byId('notes').value = settings.memory;
   personal(settings);
