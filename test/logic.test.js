@@ -98,6 +98,10 @@ test('loadSettings returns defaults, then what saveSettings wrote', () => {
   assert.deepEqual(loadSettings(file), { ...DEFAULTS, ...s });
   saveSettings(file, { ...s, opacity: 0, instructions: 'x'.repeat(3000), computer: 'on' });
   assert.deepEqual(loadSettings(file), { ...DEFAULTS, ...s, opacity: 35, instructions: 'x'.repeat(1500), computer: false });
+  saveSettings(file, { ...s, computer: true, allowDuringGames: true });
+  assert.equal(loadSettings(file).allowDuringGames, true);
+  saveSettings(file, { ...s, computer: true, allowDuringGames: 'true' });
+  assert.equal(loadSettings(file).allowDuringGames, false);
   fs.writeFileSync(file, '{corrupt');
   assert.deepEqual(loadSettings(file), DEFAULTS);
   fs.writeFileSync(file, JSON.stringify({ serverUrl: 42, hotkey: 'F9', extra: 1 }));

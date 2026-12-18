@@ -36,9 +36,9 @@ async function checkGames(signal) {
   if (stdout.trim() !== 'clear') throw Error('Gaming');
 }
 
-function desktop(binary, signal) {
+function desktop(binary, signal, checkAccess = checkGames) {
   return async (args, input) => {
-    await checkGames(signal);
+    await checkAccess(signal);
     signal.throwIfAborted();
     const raw = await new Promise((resolve, reject) => {
       const proc = execFile(binary, [...args, '--timeout-ms', '15000'],

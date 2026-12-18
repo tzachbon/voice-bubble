@@ -1,7 +1,7 @@
 'use strict';
 const path = require('node:path');
 const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, screen, session, systemPreferences } = require('electron');
-const { DEFAULTS, preferences, keepHandsFree, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings } = require('./logic');
+const { DEFAULTS, preferences, keepAccess, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings } = require('./logic');
 const { localAgent, provider } = require('./device');
 const { diagnostics } = require('./diagnostics');
 
@@ -252,7 +252,7 @@ const fromSettings = (e) => settingsWin && e.sender === settingsWin.webContents
 ipcMain.handle('settings:get', (e) => {
   if (!fromSettings(e)) return null;
   const { encryptedKey, ...publicSettings } = settings;
-  return { ...publicSettings, hasKey: !!encryptedKey, error: startupError, onboarding, isMac };
+  return { ...publicSettings, hasKey: !!encryptedKey, error: startupError, onboarding, isMac, isWindows: process.platform === 'win32' };
 });
 ipcMain.on('settings:opacity', (e, opacity) => {
   if (fromSettings(e)) bubble?.setOpacity(preferences({ opacity }).opacity / 100);
@@ -298,8 +298,9 @@ ipcMain.handle('settings:save', async (e, values) => {
   const urlChanged = serverUrl !== settings.serverUrl;
   const launchAtLogin = typeof values.launchAtLogin === 'boolean' ? values.launchAtLogin : settings.launchAtLogin;
   const next = { serverUrl, hotkey, launchAtLogin, ...preferences(values), ...agent };
-  next.handsFree = keepHandsFree(settings, next);
-  const reconnect = urlChanged || ['computer', 'handsFree', 'instructions', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
+  next.handsFree = keepAccess(settings, next, 'handsFree');
+  next.allowDuringGames = process.platform === 'win32' && keepAccess(settings, next, 'allowDuringGames');
+  const reconnect = urlChanged || ['computer', 'handsFree', 'allowDuringGames', 'instructions', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
   try {
     saveSettings(settingsFile, next);
   } catch {

@@ -48,19 +48,60 @@ test('a gaming pause explains why no approval is available', async () => {
 });
 
 test('hands-free consent defaults off and resets on a different destination', () => {
-  const { preferences, keepHandsFree } = require('../src/logic');
+  const { preferences, keepAccess } = require('../src/logic');
   assert.equal(preferences(settings).handsFree, false);
   assert.equal(preferences({ computer: false, handsFree: true }).handsFree, false);
   const next = { ...settings, handsFree: true };
-  assert.equal(keepHandsFree(settings, next), true);
+  assert.equal(keepAccess(settings, next, 'handsFree'), true);
   for (const key of ['serverUrl', 'apiBase', 'model', 'visionModel']) {
-    assert.equal(keepHandsFree(settings, { ...next, [key]: 'changed' }), false);
+    assert.equal(keepAccess(settings, { ...next, [key]: 'changed' }, 'handsFree'), false);
   }
+});
+
+test('gaming access is opt-in, requires the agent and resets on a different destination', () => {
+  const { preferences, keepAccess } = require('../src/logic');
+  for (const allowDuringGames of [undefined, false, 'true', 1]) {
+    assert.equal(preferences({ ...settings, allowDuringGames }).allowDuringGames, false);
+  }
+  assert.equal(preferences({ computer: false, allowDuringGames: true }).allowDuringGames, false);
+  const next = { ...settings, allowDuringGames: true };
+  assert.equal(keepAccess(settings, next, 'allowDuringGames'), true);
+  for (const key of ['serverUrl', 'apiBase', 'model', 'visionModel']) {
+    assert.equal(keepAccess(settings, { ...next, [key]: 'changed' }, 'allowDuringGames'), false);
+  }
+});
+
+test('gaming opt-in keeps confirmation for both screen and action requests', async () => {
+  const prompts = [];
+  const electron = {
+    app: { isPackaged: false },
+    screen: { getDisplayMatching: () => ({ id: 1 }) },
+    dialog: { showMessageBox: async (_, options) => { prompts.push(options); return { response: 0 }; } },
+  };
+  for (const mode of ['view', 'act']) {
+    const session = localAgent(electron, { getBounds: () => ({}) }, { ...settings, allowDuringGames: true },
+      () => true, { checkAccess: async () => { throw Error('Gaming'); } });
+    assert.equal(await session.request(session.token, { ...request, mode }), 'Request cancelled.');
+  }
+  assert.equal(prompts.length, 2);
+});
+
+test('desktop helper uses the session guard before every command and checks cancellation', async () => {
+  const { desktop } = require('../src/agent');
+  const stop = new AbortController();
+  let checks = 0;
+  const command = desktop('unused', stop.signal, async () => {
+    if (++checks === 1) throw Error('Gaming');
+    stop.abort();
+  });
+  await assert.rejects(command(['list-windows']), /Gaming/);
+  await assert.rejects(command(['snapshot']), { name: 'AbortError' });
+  assert.equal(checks, 2);
 });
 
 test('hands-free reports save locally once, even when the screen is unavailable', async t => {
   t.mock.method(global, 'fetch', () => assert.fail('No diagnostic upload'));
-  for (const scenario of ['ok', 'Gaming', 'scan failed', 'hidden', 'storage failed']) {
+  for (const scenario of ['ok', 'Gaming', 'gaming allowed', 'scan failed', 'hidden', 'storage failed']) {
     let dialogs = 0, screenshots = 0, active = true;
     const saved = [];
     const electron = {
@@ -77,9 +118,9 @@ test('hands-free reports save locally once, even when the screen is unavailable'
       if (scenario === 'storage failed') throw Error('disk full');
       saved.push(args);
     } };
-    const session = localAgent(electron, { getBounds: () => ({}) }, { ...settings, handsFree: true },
+    const session = localAgent(electron, { getBounds: () => ({}) }, { ...settings, handsFree: true, allowDuringGames: scenario === 'gaming allowed' },
       () => active, { reports, checkAccess: async () => {
-        if (['Gaming', 'scan failed'].includes(scenario)) throw Error(scenario);
+        if (['Gaming', 'gaming allowed', 'scan failed'].includes(scenario)) throw Error(scenario);
       } });
     const issue = { ...request, mode: 'capture', task: 'Capture this' };
     const result = await session.request(session.token, issue);
@@ -90,8 +131,9 @@ test('hands-free reports save locally once, even when the screen is unavailable'
       if (scenario === 'storage failed') assert.match(result, /storage/);
     } else {
       assert.equal(saved.length, 1);
-      assert.equal(screenshots, scenario === 'ok' ? 1 : 0);
-      assert.equal(saved[0][1]?.toString(), scenario === 'ok' ? 'image' : undefined);
+      const captured = scenario === 'ok' || scenario === 'gaming allowed';
+      assert.equal(screenshots, captured ? 1 : 0);
+      assert.equal(saved[0][1]?.toString(), captured ? 'image' : undefined);
       assert.match(result, /Saved/);
     }
   }
@@ -117,4 +159,9 @@ test('hands-free screen questions still check access twice and never open a prom
     () => true, { checkAccess: async () => { checks++; } });
   assert.equal(await session.request(session.token, request), 'Mock result');
   assert.deepEqual([checks, prompts, uploads], [2, 0, 1]);
+  const allowed = localAgent(electron, { getBounds: () => ({}) },
+    { ...settings, handsFree: true, allowDuringGames: true }, () => true,
+    { checkAccess: async () => { throw Error('Gaming'); } });
+  assert.equal(await allowed.request(allowed.token, request), 'Mock result');
+  assert.deepEqual([checks, prompts, uploads], [2, 0, 2]);
 });

@@ -45,11 +45,11 @@ Ask “What’s on my screen?” to share one image of the display containing th
 
 ## Local diagnostics
 
-On a compatible voice server, say “Capture this, the button disappeared.” The device saves the current spoken request, recent events and one screenshot of the display with the bubble. Screenshots are skipped while gaming or if the display is unavailable. The report and its image stay local. Speech still goes through the configured voice service. For a useful report, describe the issue in the same request.
+On a compatible voice server, say “Capture this, the button disappeared.” The device saves the current spoken request, recent events and one screenshot of the display with the bubble. Screenshots are skipped if the display is unavailable or game detection has paused access. The report and its image stay local. Speech still goes through the configured voice service. For a useful report, describe the issue in the same request.
 
 Select **Open diagnostics** from the tray menu to inspect or delete reports. Routine event logs rotate at 512 KiB with one backup. They include timing, status and failure categories. They exclude speech, images, URLs, credentials and model content. Explicit reports can contain private information on your screen and remain until you remove them.
 
-The included agent-desktop helper operates on accessible controls, in one window per task. It cannot operate every app. Windows pauses desktop operations when it detects a game. On macOS, screen recording and accessibility permissions may be required. Only grant them to apps you trust.
+The included agent-desktop helper operates on accessible controls, in one window per task. It cannot operate every app. Windows pauses screen capture and desktop operations by default when it detects a game by its process path. In Settings → Computer, turn on **Allow screen access and app control during games** to allow these requests, including screenshots for local reports. App actions can change focus while you play. This setting is separate from hands-free access and resets when you change servers, endpoints or models. On macOS, screen recording and accessibility permissions may be required. Only grant them to apps you trust.
 
 The tray or menu bar icon has:
 

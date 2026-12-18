@@ -136,6 +136,7 @@ server.addEventListener('input', () => {
     byId('instructions').value = '';
     byId('computer').checked = false;
     byId('handsFree').checked = false;
+    byId('allowDuringGames').checked = false;
     error.textContent = 'Changing servers clears personal instructions and computer access. Close without saving to undo.';
   }
 });
@@ -166,6 +167,7 @@ form.addEventListener('submit', async (event) => {
         serverUrl: server.value.trim(), hotkey: chosen, launchAtLogin: byId('login').checked,
         opacity: opacity.valueAsNumber, instructions: byId('instructions').value, computer: byId('computer').checked,
         handsFree: byId('handsFree').checked,
+        allowDuringGames: byId('allowDuringGames').checked,
         apiBase: byId('apiBase').value.trim(), model: byId('model').value.trim(),
         visionModel: byId('visionModel').value.trim(),
         key: byId('key').value.trim(), forget: byId('forget').checked,
@@ -195,8 +197,13 @@ window.settings.get().then((settings) => {
   byId('instructions').value = settings.instructions;
   byId('computer').checked = settings.computer;
   byId('handsFree').checked = settings.handsFree === true;
+  byId('gamesLabel').hidden = !settings.isWindows;
+  byId('allowDuringGames').checked = settings.allowDuringGames === true;
   for (const name of ['computer', 'model', 'visionModel', 'apiBase']) {
-    byId(name).addEventListener('input', () => { byId('handsFree').checked = false; });
+    byId(name).addEventListener('input', () => {
+      byId('handsFree').checked = false;
+      byId('allowDuringGames').checked = false;
+    });
   }
   byId('apiBase').value = settings.apiBase;
   byId('model').value = settings.model;

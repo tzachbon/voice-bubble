@@ -50,7 +50,7 @@ function deviceSession({ settings, current, approve, execute, reports }) {
         reports?.record(signal.aborted ? 'cancelled' : e.message === 'Gaming' ? 'gaming pause' : 'task failed');
         if (signal.aborted) return 'Computer task stopped.';
         if (req.mode === 'capture') return 'I couldn’t save the report. Check your local storage.';
-        return e.message === 'Gaming' ? 'Computer access is paused while a game is running.'
+        return e.message === 'Gaming' ? 'Computer access is paused while a game is running. You can enable it in Settings under Computer.'
           : 'I couldn’t complete that task. Check the app, model and desktop permissions.';
       } finally {
         busy = false;
@@ -61,6 +61,7 @@ function deviceSession({ settings, current, approve, execute, reports }) {
 
 function localAgent(electron, win, settings, current, { reports, checkAccess = checkGames } = {}) {
   const { app, safeStorage, dialog, desktopCapturer, screen } = electron;
+  const guard = settings.allowDuringGames === true ? signal => signal.throwIfAborted() : checkAccess;
   const binary = app.isPackaged
     ? path.join(process.resourcesPath, process.platform === 'win32' ? 'agent-desktop.exe' : 'agent-desktop')
     : path.join(__dirname, '../node_modules/agent-desktop/bin', 'agent-desktop-' + process.platform + '-' + process.arch + (process.platform === 'win32' ? '.exe' : ''));
@@ -77,7 +78,7 @@ function localAgent(electron, win, settings, current, { reports, checkAccess = c
     return choice.response === 1 && !signal.aborted && current();
   };
   async function screenshot(signal) {
-    await checkAccess(signal);
+    await guard(signal);
     signal.throwIfAborted();
     if (!current()) throw Error('Session ended');
     const screens = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1600, height: 1000 } });
@@ -89,7 +90,7 @@ function localAgent(electron, win, settings, current, { reports, checkAccess = c
   return deviceSession({
     settings, current, reports,
     approve: async (req, signal) => {
-      if (req.mode !== 'capture') await checkAccess(signal);
+      if (req.mode !== 'capture') await guard(signal);
       if (signal.aborted || !current()) return false;
       const view = req.mode === 'view';
       display = screen.getDisplayMatching(win.getBounds());
@@ -123,7 +124,7 @@ function localAgent(electron, win, settings, current, { reports, checkAccess = c
       return runAgent(req, {
         signal,
         ask: messages => complete({ apiBase: settings.apiBase, model: modelFor(req), key }, messages, signal),
-        command: desktop(binary, signal),
+        command: desktop(binary, signal, guard),
         async capture() {
           return 'data:image/jpeg;base64,' + (await screenshot(signal)).toString('base64');
         },
