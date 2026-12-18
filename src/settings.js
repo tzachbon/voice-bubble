@@ -1,0 +1,169 @@
+'use strict';
+
+const byId = (id) => document.getElementById(id);
+const main = document.querySelector('main');
+const form = document.querySelector('form');
+const heading = document.querySelector('h1');
+const server = byId('serverUrl');
+const next = byId('next');
+const back = byId('back');
+const record = byId('record');
+const accelerator = byId('accelerator');
+const manual = byId('manual');
+const error = byId('error');
+const steps = {
+  welcome: ['Meet Voice Bubble', 'One shortcut opens your voice assistant over any app. Press it again to hide the bubble and turn off your mic.', 'Get started'],
+  server: ['Connect your server', 'Enter the HTTPS address of your voice assistant. If it uses a private network, join that network first.', 'Check connection'],
+  shortcut: ['Choose your shortcut', 'Use it anywhere to start and stop a conversation.', 'Save shortcut'],
+  ready: ['Say hello', 'Press your shortcut or open the bubble below. Allow microphone access when prompted.', 'Open bubble'],
+  settings: ['Settings', '', 'Save changes'],
+};
+let step;
+let isMac;
+let hotkey;
+let recording = false;
+let busy = false;
+
+function renderKeys(container, accelerator) {
+  const names = {
+    CommandOrControl: isMac ? '⌘' : 'Ctrl', CmdOrCtrl: isMac ? '⌘' : 'Ctrl',
+    Control: 'Ctrl', Command: '⌘', Alt: isMac ? 'Option' : 'Alt',
+  };
+  container.replaceChildren();
+  for (const key of accelerator.split('+')) {
+    const cap = document.createElement('kbd');
+    cap.textContent = names[key] || key;
+    container.append(cap);
+  }
+}
+
+function setRecording(active) {
+  recording = active;
+  record.setAttribute('aria-pressed', String(active));
+  byId('edit').textContent = active ? 'Cancel' : 'Change';
+  byId('keyHelp').textContent = active ? 'Press a new shortcut. Esc cancels.' : 'Select Change to record new keys.';
+  if (record.hidden) byId('keyHelp').textContent = 'Enter a shortcut like Alt+F9 or Control+Shift+Space.';
+  renderKeys(byId('keys'), hotkey);
+  next.disabled = active;
+}
+
+function show(name) {
+  step = name;
+  main.dataset.step = name;
+  const [title, intro, action] = steps[name];
+  heading.textContent = title;
+  byId('intro').textContent = intro;
+  next.textContent = action;
+  error.textContent = '';
+  byId('server').hidden = name !== 'server' && name !== 'settings';
+  byId('shortcut').hidden = name !== 'shortcut' && name !== 'settings';
+  byId('practice').hidden = name !== 'ready';
+  byId('progress').hidden = name === 'settings';
+  back.hidden = name === 'welcome' || name === 'settings';
+  back.textContent = name === 'ready' ? 'Maybe later' : 'Back';
+  setRecording(false);
+  if (name === 'ready') renderKeys(byId('chosen'), hotkey);
+  main.hidden = false;
+  if (name === 'server' || name === 'settings') server.focus();
+  else heading.focus();
+}
+
+manual.addEventListener('click', () => {
+  error.textContent = '';
+  record.hidden = !record.hidden;
+  accelerator.hidden = !record.hidden;
+  manual.textContent = record.hidden ? 'Record instead' : 'Type instead';
+  byId('keyLabel').htmlFor = record.hidden ? 'accelerator' : 'record';
+  accelerator.value = hotkey;
+  setRecording(!record.hidden);
+  (record.hidden ? accelerator : record).focus();
+  if (record.hidden) accelerator.select();
+});
+
+record.addEventListener('click', () => {
+  error.textContent = '';
+  setRecording(!recording);
+});
+record.addEventListener('blur', () => {
+  if (recording) setRecording(false);
+});
+record.addEventListener('keydown', (event) => {
+  if (!recording || event.key === 'Tab') return;
+  event.preventDefault();
+  if (event.repeat) return;
+  if (event.key === 'Escape') return setRecording(false);
+  const modifiers = [];
+  if (event.metaKey) modifiers.push(isMac ? 'Command' : 'Super');
+  if (event.ctrlKey) modifiers.push('Control');
+  if (event.altKey) modifiers.push('Alt');
+  if (event.shiftKey) modifiers.push('Shift');
+  if (['Meta', 'Control', 'Alt', 'Shift'].includes(event.key)) {
+    if (modifiers.length) renderKeys(byId('keys'), modifiers.join('+'));
+    return;
+  }
+  const key = event.code.replace(/^(Key|Digit|Arrow)/, '');
+  const functionKey = /^F([1-9]|1\d|2[0-4])$/.test(key);
+  if (!functionKey && (!modifiers.length || !/^([A-Z0-9]|Space|Up|Down|Left|Right|Enter|Home|End|PageUp|PageDown|Backspace|Delete)$/.test(key))) {
+    byId('keyHelp').textContent = 'Try a modifier with a letter or Space, or a function key.';
+    return;
+  }
+  hotkey = [...modifiers, key].join('+');
+  setRecording(false);
+  byId('keyHelp').textContent = 'Shortcut recorded. Save to check availability.';
+});
+
+back.addEventListener('click', () => {
+  if (step === 'ready') return window.close();
+  show(step === 'shortcut' ? 'server' : 'welcome');
+});
+server.addEventListener('input', () => { error.textContent = ''; });
+
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (busy || recording) return;
+  if (step === 'welcome') return show('server');
+  if (step === 'ready') return window.settings.start();
+
+  busy = true;
+  error.textContent = '';
+  for (const control of form.elements) control.disabled = true;
+  const current = step;
+  next.textContent = step === 'server' ? 'Checking…' : 'Saving…';
+  try {
+    if (step === 'server') {
+      const result = await window.settings.check(server.value.trim());
+      if (result.error) {
+        error.textContent = result.error;
+      } else {
+        server.value = result.serverUrl;
+        show('shortcut');
+      }
+    } else {
+      const chosen = record.hidden ? accelerator.value.trim() : hotkey;
+      const result = await window.settings.save({
+        serverUrl: server.value.trim(), hotkey: chosen, launchAtLogin: byId('login').checked,
+      });
+      if (!result.ok) error.textContent = result.error;
+      else if (step === 'shortcut') {
+        hotkey = chosen;
+        show('ready');
+      }
+    }
+  } catch {
+    error.textContent = 'Setup couldn’t finish. Try again or reopen Settings.';
+  } finally {
+    for (const control of form.elements) control.disabled = false;
+    if (step === current) next.textContent = steps[step][2];
+    busy = false;
+  }
+});
+
+window.settings.get().then((settings) => {
+  isMac = settings.isMac;
+  hotkey = settings.hotkey;
+  server.value = settings.serverUrl;
+  byId('login').checked = settings.launchAtLogin;
+  byId('tray').textContent = isMac ? 'Find Settings in the menu bar.' : 'Find Settings in the system tray.';
+  show(settings.onboarding ? 'welcome' : 'settings');
+  error.textContent = settings.error;
+});

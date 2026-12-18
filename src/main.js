@@ -1,7 +1,7 @@
 'use strict';
 const path = require('node:path');
 const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, screen, session, systemPreferences } = require('electron');
-const { DEFAULTS, parseServerUrl, bubbleUrl, sameOrigin, allowPermission, loadSettings, saveSettings } = require('./logic');
+const { DEFAULTS, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings } = require('./logic');
 
 const SIZE = 260;
 const MARGIN = 24;
@@ -19,6 +19,7 @@ let startupError = '';
 let tray = null;
 let bubble = null;
 let settingsWin = null;
+let onboarding = false;
 let state = 'hidden'; // 'hidden' | 'shown' | 'hiding'
 let askedMic = false;
 
@@ -99,6 +100,7 @@ function loadBubblePage() {
 
 async function showBubble() {
   if (!origin) return openSettings();
+  if (onboarding) settingsWin?.close();
   if (!bubble) createBubble();
   const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
   bubble.setBounds({ x: area.x + area.width - SIZE - MARGIN, y: area.y + area.height - SIZE - MARGIN, width: SIZE, height: SIZE });
@@ -145,13 +147,18 @@ ipcMain.on('bubble:request-hide', (e) => { if (bubble && e.sender === bubble.web
 
 function openSettings() {
   if (settingsWin) return settingsWin.focus();
+  onboarding = !origin;
   settingsWin = new BrowserWindow({
-    width: 420,
-    height: 300,
+    width: onboarding ? 760 : 540,
+    height: 560,
+    useContentSize: true,
+    backgroundColor: '#10111e',
+    titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
+    titleBarOverlay: isMac ? false : { color: '#10111e', symbolColor: '#d9d8ef', height: 36 },
     resizable: false,
     minimizable: false,
     maximizable: false,
-    title: 'Voice Bubble Settings',
+    title: onboarding ? 'Welcome to Voice Bubble' : 'Voice Bubble Settings',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'settings-preload.js'),
@@ -162,14 +169,29 @@ function openSettings() {
   });
   settingsWin.webContents.on('will-navigate', (e) => e.preventDefault());
   settingsWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  settingsWin.on('closed', () => { settingsWin = null; });
+  settingsWin.on('closed', () => { settingsWin = null; onboarding = false; });
   settingsWin.loadFile(path.join(__dirname, 'settings.html'));
   log('settings window opened');
 }
 
-const fromSettings = (e) => settingsWin && e.sender === settingsWin.webContents;
+const fromSettings = (e) => settingsWin && e.sender === settingsWin.webContents
+  && e.senderFrame === settingsWin.webContents.mainFrame;
 
-ipcMain.handle('settings:get', (e) => (fromSettings(e) ? { ...settings, error: startupError } : null));
+ipcMain.handle('settings:get', (e) => (fromSettings(e)
+  ? { ...settings, error: startupError, onboarding, isMac } : null));
+
+ipcMain.handle('settings:check', async (e, input) => {
+  if (!fromSettings(e)) return { error: 'Not allowed' };
+  try {
+    return { serverUrl: await checkServer(input) };
+  } catch (err) {
+    return { error: err.message };
+  }
+});
+
+ipcMain.on('settings:start', (e) => {
+  if (fromSettings(e) && onboarding && origin) toggleBubble();
+});
 
 ipcMain.handle('settings:save', async (e, values) => {
   if (!fromSettings(e)) return { ok: false, error: 'Not allowed' };
@@ -180,20 +202,32 @@ ipcMain.handle('settings:save', async (e, values) => {
     return { ok: false, error: err.message };
   }
   const hotkey = String(values?.hotkey ?? '').trim();
+  const previous = origin && !startupError ? settings.hotkey : null;
+  const restore = () => {
+    globalShortcut.unregisterAll();
+    if (previous) registerHotkey(previous);
+  };
   if (!registerHotkey(hotkey)) {
-    registerHotkey(settings.hotkey);
-    return { ok: false, error: `Could not register the hotkey "${hotkey}". It may be invalid or used by another app.` };
+    restore();
+    return { ok: false, error: 'That shortcut is unavailable. Record another combination and try again.' };
   }
   const urlChanged = serverUrl !== settings.serverUrl;
-  settings = { ...settings, serverUrl, hotkey };
-  saveSettings(settingsFile, settings);
+  const launchAtLogin = typeof values.launchAtLogin === 'boolean' ? values.launchAtLogin : settings.launchAtLogin;
+  const next = { serverUrl, hotkey, launchAtLogin };
+  try {
+    saveSettings(settingsFile, next);
+  } catch {
+    restore();
+    return { ok: false, error: 'Couldn’t save your settings. Check that your profile is writable and try again.' };
+  }
+  settings = next;
   setOrigin();
   applyLoginItem();
   startupError = '';
   if (urlChanged && bubble) { await hideBubble(); loadBubblePage(); }
-  if (!bubble) createBubble();
+  if (!bubble && !onboarding) createBubble();
   buildTrayMenu();
-  settingsWin?.close();
+  if (!onboarding) settingsWin?.close();
   log('settings saved');
   return { ok: true };
 });
@@ -236,6 +270,7 @@ app.whenReady().then(() => {
   buildTrayMenu();
   log('tray ready');
 
+  if (!origin) return openSettings();
   if (!registerHotkey(settings.hotkey)) {
     startupError = `Could not register the hotkey "${settings.hotkey}". Pick another one.`;
     log(startupError);
@@ -243,7 +278,6 @@ app.whenReady().then(() => {
     log('hotkey registered', settings.hotkey);
   }
 
-  if (!origin) return openSettings(); // first run
   applyLoginItem();
   createBubble();
   if (startupError) openSettings();

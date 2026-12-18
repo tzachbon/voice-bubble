@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { DEFAULTS, parseServerUrl, bubbleUrl, sameOrigin, allowPermission, loadSettings, saveSettings } = require('../src/logic');
+const { DEFAULTS, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings } = require('../src/logic');
 
 const ORIGIN = 'https://your-server.example:8464';
 
@@ -20,6 +20,48 @@ test('bubbleUrl appends /bubble/ and keeps path prefixes', () => {
   assert.equal(bubbleUrl(`${ORIGIN}/`).href, `${ORIGIN}/bubble/`);
   assert.equal(bubbleUrl(`${ORIGIN}/voice?x=1#y`).href, `${ORIGIN}/voice/bubble/`);
   assert.equal(bubbleUrl('https://your-server.example:443').origin, 'https://your-server.example');
+});
+
+test('setup checks the exact bubble page without credentials or automatic redirects', async () => {
+  const page = new Response('<html></html>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  let probe;
+  const address = await checkServer(ORIGIN + '/voice/bubble/?q=1#test', async (url, options) => {
+    probe = { url, options };
+    return page;
+  });
+  assert.equal(address, ORIGIN + '/voice/');
+  assert.equal(probe.url, ORIGIN + '/voice/bubble/');
+  assert.equal(probe.options.credentials, 'omit');
+  assert.equal(probe.options.redirect, 'manual');
+  assert.ok(probe.options.signal instanceof AbortSignal);
+  assert.ok(page.bodyUsed);
+});
+
+test('setup follows bounded same-origin redirects and blocks other destinations before fetching', async () => {
+  const redirect = location => new Response(null, { status: 302, headers: { location } });
+  const pages = [];
+  assert.equal(await checkServer(ORIGIN, async url => {
+    pages.push(url);
+    if (pages.length === 1) return redirect('../assistant');
+    return new Response(null, { headers: { 'content-type': 'text/html' } });
+  }), ORIGIN + '/');
+  assert.deepEqual(pages, [ORIGIN + '/bubble/', ORIGIN + '/assistant']);
+  for (const location of ['//other.example', 'http://your-server.example:8464', 'https://user@your-server.example:8464', 'blob:' + ORIGIN + '/page']) {
+    const calls = [];
+    await assert.rejects(checkServer(ORIGIN, async url => {
+      calls.push(url);
+      return redirect(location);
+    }), /redirected outside/);
+    assert.deepEqual(calls, [ORIGIN + '/bubble/']);
+  }
+  await assert.rejects(checkServer(ORIGIN, async () => redirect('/bubble/')), /Too many redirects/);
+});
+
+test('setup explains denied, missing, invalid and unreachable servers', async () => {
+  await assert.rejects(checkServer('http://example.test'), /https/);
+  await assert.rejects(checkServer(ORIGIN, async () => new Response(null, { status: 403 })), /Access denied/);
+  await assert.rejects(checkServer(ORIGIN, async () => new Response('not HTML')), /No bubble/);
+  await assert.rejects(checkServer(ORIGIN, async () => { throw new Error('timeout'); }), /reach/);
 });
 
 test('sameOrigin is the navigation allowlist', () => {

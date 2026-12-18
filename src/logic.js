@@ -30,6 +30,42 @@ function bubbleUrl(serverUrl) {
   return new URL('bubble/', url);
 }
 
+// Probe the page without rendering it or opening a microphone session.
+async function checkServer(input, request = fetch) {
+  const server = parseServerUrl(input);
+  server.search = '';
+  server.hash = '';
+  server.pathname = server.pathname.replace(/\/bubble\/?$/, '/');
+  let page = bubbleUrl(server);
+  const signal = AbortSignal.timeout(8000);
+  for (let redirects = 0; redirects <= 5; redirects++) {
+    let response;
+    try {
+      response = await request(page.href, { credentials: 'omit', redirect: 'manual', signal });
+      await response.body?.cancel();
+    } catch {
+      throw new Error('Couldn’t reach the bubble page. Check the address and your network, then try again.');
+    }
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get('location');
+      const target = location && URL.parse(location, page);
+      if (!target || target.protocol !== 'https:' || target.origin !== server.origin || target.username || target.password) {
+        throw new Error('The server redirected outside the allowed address. Check the URL.');
+      }
+      page = target;
+      continue;
+    }
+    if (response.status === 401 || response.status === 403) {
+      throw new Error('Access denied. Check that this device is signed in to the right network.');
+    }
+    if (!response.ok || !/^text\/html\b/i.test(response.headers.get('content-type') || '')) {
+      throw new Error('No bubble page found. Check the server address and port.');
+    }
+    return server.href;
+  }
+  throw new Error('Too many redirects. Check the server address.');
+}
+
 function sameOrigin(url, origin) {
   if (!origin) return false;
   try {
@@ -69,4 +105,4 @@ function saveSettings(file, settings) {
   fs.renameSync(tmp, file);
 }
 
-module.exports = { DEFAULTS, parseServerUrl, bubbleUrl, sameOrigin, allowPermission, loadSettings, saveSettings };
+module.exports = { DEFAULTS, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings };

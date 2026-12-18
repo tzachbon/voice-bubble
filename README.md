@@ -25,10 +25,13 @@ macOS asks for microphone access the first time the bubble opens.
 
 ## Use
 
-On first run a small settings window asks for:
+On Windows, leave **Run Voice Bubble** selected when installation finishes. On macOS, open Voice Bubble from Applications. The first launch guides you through setup.
 
-- **Server URL**, for example `https://your-server.example:8464`. It must be `https://`.
-- **Hotkey**, default `CommandOrControl+Shift+Space` (Ctrl+Shift+Space on Windows, Cmd+Shift+Space on macOS). Any [Electron accelerator](https://www.electronjs.org/docs/latest/api/accelerator) works, for example `Alt+F9`. If another app already owns the hotkey, the settings window says so.
+1. **Connect your server.** Join its network, enter its HTTPS address, and select **Check connection**. Voice Bubble checks that the bubble page is reachable. Only connect to a server you trust with your voice.
+2. **Choose your shortcut.** Use Ctrl+Shift+Space on Windows or Cmd+Shift+Space on macOS, or choose **Change** and press another combination. **Type instead** accepts [Electron shortcuts](https://www.electronjs.org/docs/latest/api/accelerator) such as `Alt+F9`. Choose whether to launch at login and save. If the shortcut is taken, try another.
+3. **Say hello.** Press your shortcut or choose **Open bubble**. Allow microphone access when prompted. Press the shortcut again or Esc to end the conversation. **Maybe later** leaves the app in the tray or menu bar.
+
+Upgrades reuse your saved settings. If you close setup before saving, reopen it from **Settings**.
 
 The tray or menu bar icon has:
 
