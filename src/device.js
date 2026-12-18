@@ -51,7 +51,7 @@ function deviceSession({ settings, current, approve, execute }) {
   };
 }
 
-function localAgent(electron, win, settings, current) {
+function localAgent(electron, win, settings, current, checkAccess = checkGames) {
   const { app, safeStorage, dialog, desktopCapturer, screen } = electron;
   const binary = app.isPackaged
     ? path.join(process.resourcesPath, process.platform === 'win32' ? 'agent-desktop.exe' : 'agent-desktop')
@@ -60,7 +60,7 @@ function localAgent(electron, win, settings, current) {
   const modelFor = req => req.mode === 'view' && settings.visionModel ? settings.visionModel : settings.model;
   const confirm = async (message, detail, button, signal) => {
     if (signal.aborted || !current()) return false;
-    const choice = await dialog.showMessageBox({
+    const choice = await dialog.showMessageBox(win, {
       type: 'question', title: 'Voice Bubble', message, detail, signal,
       buttons: ['Cancel', button], defaultId: 0, cancelId: 0, noLink: true,
     });
@@ -68,7 +68,9 @@ function localAgent(electron, win, settings, current) {
   };
   return deviceSession({
     settings, current,
-    approve: (req, signal) => {
+    approve: async (req, signal) => {
+      await checkAccess(signal);
+      if (signal.aborted || !current()) return false;
       const view = req.mode === 'view';
       display = screen.getDisplayMatching(win.getBounds());
       const data = view ? 'one screenshot of ' + (display.label || 'display ' + display.id) : 'open window titles and selected app controls';
