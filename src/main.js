@@ -5,14 +5,14 @@ const { DEFAULTS, preferences, keepAccess, parseServerUrl, bubbleUrl, checkServe
 const { localAgent, provider } = require('./device');
 const { checkGames } = require('./agent');
 const { watchSelection, nativeReader } = require('./selection');
-const { diagnostics } = require('./diagnostics');
+const { diagnostics, temporaryTranscript } = require('./diagnostics');
 
 const SIZE = 260;
 const MARGIN = 24;
 const HIDE_ACK_TIMEOUT_MS = 800;
 const isMac = process.platform === 'darwin';
 
-let reports;
+let reports, transcript;
 const log = event => {
   reports?.record(event);
   console.log('[voice-bubble]', event);
@@ -252,7 +252,11 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
   reports.record('session started');
   const instructions = [settings.instructions, settings.displayName && 'Preferred name: ' + settings.displayName,
     settings.memory && 'Approved preferences:\n' + settings.memory].filter(Boolean).join('\n');
-  return { token: device.token, instructions, selection: !!session.selection, editSelection: !!session.selection && settings.editSelection, review: !!pendingMemory, computer: settings.computer, diagnostics: true };
+  return { token: device.token, transcript: transcript.enabled(), instructions, selection: !!session.selection, editSelection: !!session.selection && settings.editSelection, review: !!pendingMemory, computer: settings.computer, diagnostics: true };
+});
+ipcMain.on('bubble:transcript', (e, token, role, text) => {
+  if (device && token === device.token && trustedPage(e.sender, e.senderFrame) &&
+      (role === 'user' || role === 'assistant')) transcript.write(role, text);
 });
 ipcMain.on('bubble:metric', (e, token, event, ms) => {
   if (device && token === device.token && trustedPage(e.sender, e.senderFrame) &&
@@ -395,7 +399,7 @@ ipcMain.handle('settings:save', async (e, values) => {
     return { ok: false, error: 'Couldn’t save your settings. Check that your profile is writable and try again.' };
   }
   if (urlChanged || (values.reviewed === pendingMemory && pendingMemory)) pendingMemory = '';
-  if (urlChanged) latestDraft = '';
+  if (urlChanged) { latestDraft = ''; transcript.disable(); }
   settings = next;
   bubble?.setOpacity(settings.opacity / 100);
   setOrigin();
@@ -418,6 +422,12 @@ ipcMain.handle('settings:save', async (e, values) => {
 function buildTrayMenu() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Settings', click: openSettings },
+    { label: 'Save local voice transcript for 24 hours', type: 'checkbox', checked: transcript.enabled(),
+      click: item => {
+        if (item.checked) transcript.enable();
+        else transcript.disable();
+        buildTrayMenu();
+      } },
     { label: 'Open diagnostics', click: () => require('electron').shell.openPath(reports.directory) },
     {
       label: 'Launch at login',
@@ -444,7 +454,8 @@ app.on('will-quit', () => globalShortcut.unregisterAll());
 app.whenReady().then(() => {
   if (isMac) app.dock.hide();
   settingsFile = path.join(app.getPath('userData'), 'settings.json');
-  reports = diagnostics(path.join(app.getPath('userData'), 'Diagnostics'), app.getVersion());
+  transcript = temporaryTranscript(path.join(app.getPath('userData'), 'Temp'), buildTrayMenu);
+  reports = diagnostics(path.join(app.getPath('userData'), 'Diagnostics'), app.getVersion(), transcript);
   settings = loadSettings(settingsFile);
   setOrigin();
 

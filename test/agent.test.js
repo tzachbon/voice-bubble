@@ -54,6 +54,18 @@ test('one screenshot on view, no GUI command, cancellation before provider call'
   await assert.rejects(runAgent(view, { ...opts, signal: controller.signal, capture: async () => controller.abort() }), /abort/i);
 });
 
+test('screen answers reject a parroted request without recapturing', async () => {
+  const task = 'Take a look at T3 and summarize the side conversation.';
+  let count = 0;
+  const result = await runAgent({ ...req, mode: 'view', task }, {
+    signal, capture: async () => { count++; return 'fixture'; },
+    ask: async () => 'You asked me to take a look at T3 and summarize the side conversation.',
+  });
+  assert.equal(count, 1);
+  assert.equal(result.outcome, 'unverified');
+  assert.match(result.reply, /read/i);
+});
+
 test('agent uses a live ref with stdin, rejects foreign refs, changed windows and late approvals', async () => {
   for (const scenario of ['ok', 'cancel', 'window', 'instance', 'title', 'foreign', 'refuse']) {
     const ctrl = new AbortController();

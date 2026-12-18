@@ -43,3 +43,34 @@ test('opening Settings shows and refocuses a hidden window on the current monito
   assert.equal(win.focused, true);
   assert.deepEqual(win.position, [-1230, 217]);
 });
+
+test('only the visible session main frame can contribute speech to temporary diagnostics', () => {
+  const file = require.resolve('../src/main');
+  const app = Object.assign(new EventEmitter(), {
+    requestSingleInstanceLock: () => true, whenReady: () => new Promise(() => {}),
+  });
+  const ipcMain = Object.assign(new EventEmitter(), { handle() {} });
+  const sender = { mainFrame: { url: 'https://example.test/bubble/' } };
+  const rows = [];
+  const context = vm.createContext({
+    process, __dirname, sender, rows,
+    require: id => id === 'electron' ? { app, ipcMain } : createRequire(file)(id),
+  });
+  vm.runInContext(readFileSync(file, 'utf8'), context);
+  vm.runInContext(`
+    settings.serverUrl = 'https://example.test';
+    device = { token: 'live' };
+    bubble = { webContents: sender, isVisible: () => true };
+    state = 'shown';
+    transcript = { write: (...args) => rows.push(args) };
+  `, context);
+  const emit = (token, role, senderFrame = sender.mainFrame) =>
+    ipcMain.emit('bubble:transcript', { sender, senderFrame }, token, role, 'speech');
+  emit('old', 'user');
+  emit('live', 'user', { ...sender.mainFrame });
+  emit('live', 'task complete');
+  emit('live', 'assistant');
+  vm.runInContext("state = 'hidden'", context);
+  emit('live', 'user');
+  assert.equal(JSON.stringify(rows), '[["assistant","speech"]]');
+});

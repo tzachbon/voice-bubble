@@ -4,7 +4,44 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { diagnostics } = require('../src/diagnostics');
+const { diagnostics, temporaryTranscript } = require('../src/diagnostics');
+
+test('temporary transcript is opt-in, bounded, separate from reports and expires across restarts', t => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-transcript-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  let now = Date.now();
+  const file = path.join(folder, 'conversation.jsonl');
+  const temp = temporaryTranscript(folder, () => {}, () => now);
+  temp.write('user', 'off');
+  assert.equal(fs.existsSync(file), false);
+  temp.enable();
+  const logs = diagnostics(folder, 'test', temp);
+  logs.record('session started');
+  temp.write('user', 'question');
+  logs.record('view');
+  temp.write('assistant', 'answer');
+  temp.write('secret', 'ignored');
+  temp.write('user', { text: 'ignored' });
+  logs.record('task complete');
+  logs.save('test', null, 'skipped');
+  const entries = fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(entries.map(e => e.event), ['session started', 'user', 'view', 'assistant', 'task complete', 'report saved']);
+  assert.equal(entries[1].text, 'question');
+  assert.equal(entries[3].text, 'answer');
+  for (const p of ['events.jsonl', path.join(fs.readdirSync(folder).find(n => n.startsWith('issue-')), 'report.json')])
+    assert.doesNotMatch(fs.readFileSync(path.join(folder, p), 'utf8'), /question|answer/);
+  for (let i = 0; i < 140; i++) temp.write('user', 'x'.repeat(6000));
+  assert.ok(fs.statSync(file).size <= 512 * 1024);
+  now += 25 * 3600000;
+  const restarted = temporaryTranscript(folder, () => {}, () => now);
+  assert.equal(restarted.enabled(), false);
+  assert.equal(fs.existsSync(file), false);
+  temp.write('user', 'too late');
+  assert.equal(fs.existsSync(file), false);
+  restarted.enable();
+  restarted.disable();
+  assert.equal(fs.existsSync(file), false);
+});
 
 test('diagnostics rotate, ignore arbitrary text and isolate explicit issue content', t => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-report-test-'));

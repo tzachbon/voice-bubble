@@ -55,6 +55,10 @@ Ask “What’s on my screen?” to share one image of the display containing th
 
 ## Local diagnostics
 
+For troubleshooting, turn on **Save local voice transcript for 24 hours** in the tray before starting a call. It is off by default. A compatible server supplies final speech recognition and generated speech segments. An interruption can cut off audio, so the transcript cannot prove what you heard. Spoken content can include private information, including answers about your screen. The temporary file also records task events, without images, raw audio or separate selection payloads.
+
+The plain-text file is `Temp/conversation.jsonl` inside the app data folder, next to Diagnostics. Recording stops at 512 KiB. Turning off the tray option or changing servers clears it. After 24 hours the app deletes it while running or on next launch. The file stays local and is excluded from issue reports.
+
 On a compatible voice server, say “Capture this, the button disappeared.” The device saves the current spoken request, recent events and one screenshot of the display with the bubble. Screenshots are skipped if the display is unavailable or game detection has paused access. The report and its image stay local. Speech still goes through the configured voice service. For a useful report, describe the issue in the same request.
 
 Select **Open diagnostics** from the tray menu to inspect or delete reports. Routine event logs rotate at 512 KiB with one backup. They include timing, status and failure categories. They exclude speech, images, URLs, credentials and model content. Explicit reports can contain private information on your screen and remain until you remove them.
