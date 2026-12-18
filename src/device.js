@@ -48,10 +48,11 @@ function deviceSession({ settings, current, approve, execute, reports, onProgres
   const token = randomUUID();
   const seen = new Set();
   const close = new AbortController();
-  let busy = false;
+  let busy = false, active;
   return {
     token,
     end: () => close.abort(),
+    cancel: () => active?.abort(),
     async request(id, req) {
       if (id !== token || !settings.computer || !current() || close.signal.aborted || busy ||
           !validRequest(req) || seen.has(req.id) || seen.size >= 100) return 'Request unavailable.';
@@ -68,7 +69,8 @@ function deviceSession({ settings, current, approve, execute, reports, onProgres
         reports?.record(phase, Date.now() - started);
         onProgress?.(token, req.id, phase);
       };
-      const signal = AbortSignal.any([close.signal, AbortSignal.timeout(150000)]);
+      active = new AbortController();
+      const signal = AbortSignal.any([close.signal, active.signal, AbortSignal.timeout(150000)]);
       try {
         if (!await approve(req, signal) || !current() || signal.aborted) {
           return finish('cancelled', 'Request cancelled.');
@@ -83,6 +85,7 @@ function deviceSession({ settings, current, approve, execute, reports, onProgres
         const failure = failures.get(e.message) || ['task failed', 'I couldn’t complete that task. Check the app, model and desktop permissions.'];
         return finish(...failure);
       } finally {
+        active = null;
         busy = false;
       }
     },
@@ -116,7 +119,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
     if (signal.aborted || !current()) return false;
     // Live sends transcript fragments with no turn-final event. A pause can split
     // an instruction, so preview the proposed change before acting on a prefix.
-    if (settings.handsFree === true && (settings.voice !== 'live' || view)) return true;
+    if (settings.handsFree === true && (!['live','codex'].includes(settings.voice) || view)) return true;
     reports?.record('prompt shown');
     const choice = await dialog.showMessageBox(win, {
       type: 'question', title: 'Voice Bubble', message, detail, signal,
@@ -169,7 +172,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         : view ? 'one screenshot of ' + (display.label || 'display ' + display.id) : 'open window titles and selected app controls';
       return confirm(view ? 'Share one screenshot?' : 'Let the agent use your apps?',
         req.task + '\n\nShare ' + data + ' with ' + modelFor(req) + ' at ' + (settings.planComputer ? 'OpenAI via ChatGPT' : settings.apiBase) +
-        '. A short reply goes to ' + (settings.voice === 'live' ? 'OpenAI' : new URL(settings.serverUrl).origin) + '. Hide the bubble to stop.',
+        '. A short reply goes to ' + (['live','codex'].includes(settings.voice) ? 'OpenAI' : new URL(settings.serverUrl).origin) + '. Hide the bubble to stop.',
         view ? 'Share once' : 'Start task', signal, view);
     },
     async execute(req, signal, progress) {

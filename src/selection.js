@@ -120,6 +120,18 @@ function watchSelection(notify, reader = nativeReader(process.platform)) {
       const {app,text,format} = value;
       return {app,text,format};
     },
+    // A native preview temporarily owns focus. Resume sampling before any
+    // write so replace() still verifies the original range, field and text.
+    async confirm(id, ask) {
+      await pending;
+      if (closed || !lease || lease.id !== id || Date.now() >= lease.expires) return false;
+      clearTimeout(timer);
+      try {
+        return await ask() && !closed && lease?.id === id;
+      } finally {
+        if (!closed) void refresh();
+      }
+    },
     async replace(id, text, checkAccess) {
       if (!lease || lease.id !== id || closed) return false;
       const ticket = lease;

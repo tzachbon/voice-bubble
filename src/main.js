@@ -48,7 +48,7 @@ function notifyPersonal() {
 
 let standbyReader;
 function prepareReader() {
-  if (app.isQuitting || settings.voice === 'codex' || !settings.selection || !origin) {
+  if (app.isQuitting || !settings.selection || !origin) {
     standbyReader?.stop();
     standbyReader = null;
   } else if (!device && !standbyReader && process.platform === 'win32') {
@@ -61,6 +61,7 @@ function endDevice() {
   if (device) reports.record('session ended');
   device?.reasoning?.stop();
   if (device?.live && !device.codex) meter.end(device.token);
+  if (device?.codex && !device.live) device.codex.cancel();
   device?.live?.abort();
   device?.selection?.stop();
   device?.end?.();
@@ -222,7 +223,7 @@ ipcMain.on('bubble:layout', (e, count, compact) => {
     y: Math.max(area.y, Math.min(area.y + area.height, bounds.y + bounds.height) - height), width, height });
 });
 ipcMain.handle('bubble:selection', async (e, token, revision, request) => {
-  if (!device?.selection || token !== device.token || !trustedPage(e.sender, e.senderFrame)) return null;
+  if (device?.codex || !device?.selection || token !== device.token || !trustedPage(e.sender, e.senderFrame)) return null;
   const current = device;
   const started = Date.now();
   const result = await current.selection.take(revision, settings.voice !== 'live' && settings.editSelection ? request || {} : {});
@@ -232,7 +233,7 @@ ipcMain.handle('bubble:selection', async (e, token, revision, request) => {
 ipcMain.handle('bubble:replace', async (e, token, id, text) => {
   const current = device;
   const allowed = () => current?.selection && current === device && current.token === token &&
-    settings.voice !== 'live' && settings.editSelection && settings.handsFree && settings.computer && trustedPage(e.sender, e.senderFrame);
+    settings.voice === 'self' && settings.editSelection && settings.handsFree && settings.computer && trustedPage(e.sender, e.senderFrame);
   if (!allowed()) return false;
   return current.selection.replace(id, text, settings.allowDuringGames ? null : checkGames);
 });
@@ -254,14 +255,9 @@ ipcMain.on('bubble:suggest', (e, token, text) => {
 ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
   if (!trustedPage(sender, senderFrame)) return null;
   endDevice();
-  if (settings.voice === 'codex') {
-    device = {token:require('node:crypto').randomUUID(),codex:true};
-    reports.record('session started');
-    return {token:device.token, voice:'codex', transcript:transcript.enabled(), computer:false, selection:false};
-  }
   const drafts = { text:latestDraft, changed() { latestDraft = this.text; notifyPersonal(); } };
-  const session = localAgent(require('electron'), bubble, settings,
-    () => device === session && trustedPage(sender, senderFrame), {
+  const current = () => device === session && trustedPage(sender, senderFrame);
+  const session = localAgent(require('electron'), bubble, settings, current, {
       plan: settings.planComputer ? account() : null, reports, drafts, onProgress: (token, id, phase) => sender.send('bubble:progress', token, id, phase),
     });
   if (settings.planVoice && settings.voice === 'self') {
@@ -273,14 +269,36 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
   device = session;
   if (settings.selection && (settings.voice !== 'live' || settings.liveSelection) && ['win32','darwin'].includes(process.platform)) {
     session.selection = watchSelection((info, previous) => {
-      if (device === session && trustedPage(sender, senderFrame)) sender.send('bubble:selection-info', session.token, info, previous);
+      session.revision = info?.revision ?? previous;
+      if (current()) sender.send('bubble:selection-info', session.token, info, previous);
     }, standbyReader);
     standbyReader = null;
   }
   reports.record('session started');
   const instructions = [settings.instructions, settings.displayName && 'Preferred name: ' + settings.displayName,
     settings.memory && 'Approved preferences:\n' + settings.memory].filter(Boolean).join('\n');
+  if (settings.voice === 'codex') {
+    session.codex = require('./codex-tools').codexTools(session,settings,current,
+      (id,mode,outcome) => sender.send('bubble:codex-task',session.token,id,mode,outcome),
+      async (text,signal) => {
+        const {response} = await require('electron').dialog.showMessageBox(bubble,{
+          type:'question',message:'Replace the selection? Return to the editor after confirming.',detail:text,signal,
+          buttons:['Cancel','Replace'],defaultId:0,cancelId:0,noLink:true,
+        });
+        if (response !== 1 || signal.aborted || !current()) return false;
+        // Some systems return focus to the dialog owner instead of the editor.
+        for (let i=0; i<50 && !signal.aborted && bubble.isFocused(); i++)
+          await require('node:timers/promises').setTimeout(100);
+        return !signal.aborted && current() && !bubble.isFocused();
+      });
+    session.codex.preferences = instructions;
+    return {token:session.token,voice:'codex',computer:settings.computer,selection:!!session.selection,transcript:transcript.enabled()};
+  }
   return { token: device.token, planVoice: !!session.reasoning, planComputer: settings.planComputer, voice: settings.voice, transcript: transcript.enabled(), instructions, selection: !!session.selection && (settings.voice !== 'live' || settings.liveSelection), editSelection: settings.voice !== 'live' && !!session.selection && settings.editSelection, review: !!pendingMemory, computer: settings.computer, diagnostics: true };
+});
+ipcMain.on('bubble:codex-mute',(e,token,muted)=>{
+  if (device?.codex && token === device.token && typeof muted === 'boolean' && trustedPage(e.sender,e.senderFrame))
+    device.codex.setMuted(muted);
 });
 ipcMain.on('bubble:reason',(e,token,id,packet)=>{
   if (device?.reasoning && device.token === token && trustedPage(e.sender,e.senderFrame))
@@ -317,7 +335,7 @@ ipcMain.on('bubble:end', (e, token) => {
   if (trustedPage(e.sender, e.senderFrame) && token === device?.token) endDevice();
 });
 ipcMain.handle('bubble:task', (e, token, request) => {
-  if (trustedPage(e.sender, e.senderFrame)) return device?.request?.(token, request);
+  if (!device?.codex && trustedPage(e.sender, e.senderFrame)) return device?.request(token, request);
   return '';
 });
 

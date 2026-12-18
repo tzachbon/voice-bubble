@@ -55,7 +55,7 @@
       <section id="voice" hidden>
         <fieldset>
           <legend>Voice provider</legend>
-          <button type="button" id="usageSummary" aria-haspopup="dialog">GPT-Live usage ↗</button>
+          <button hidden type="button" id="usageSummary" aria-haspopup="dialog">GPT-Live usage ↗</button>
           <label><input type="radio" name="voice" id="selfVoice" checked>
             <span>Self-hosted<small>Your server runs speech recognition and playback.</small></span>
           </label>
@@ -68,7 +68,7 @@
         </fieldset>
         <div id="codexOptions" hidden>
           <p id="codexStatus"></p>
-          <p class="hint">Audio goes to OpenAI. Each call starts a temporary conversation. Screen, selection, desktop actions and saved preferences stay off.</p>
+          <p class="hint">OpenAI receives audio, saved preferences, tool results and enabled selections. Set access in Computer and Assistant. Changes and reports require confirmation.</p>
         </div>
         <div id="liveOptions" hidden>
           <label for="openAIKey">OpenAI project key</label>
@@ -160,7 +160,7 @@
       </section>
       <div id="provider" hidden>
         <label class="login"><input id="computer" type="checkbox"> Enable the on-device agent</label>
-        <label class="login"><input id="handsFree" type="checkbox"> Hands-free access (screen only on GPT-Live)</label>
+        <label class="login"><input id="handsFree" type="checkbox"> Hands-free access (screen only on GPT-Live and Codex Voice)</label>
         <label id="gamesLabel" class="login" hidden><input id="allowDuringGames" type="checkbox"> Allow screen access and app control during games</label>
         <p class="hint">While visible, the bubble can share your screen or app controls with your model and act on speech it hears. Hide it to stop.</p>
         <button type="button" id="configureModels">Choose models in Reasoning <span aria-hidden="true">→</span></button>

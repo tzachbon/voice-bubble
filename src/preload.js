@@ -33,6 +33,8 @@ contextBridge.exposeInMainWorld('bubble', {
   takeSelection: (token, revision, request) => ipcRenderer.invoke('bubble:selection', token, revision, request),
   replaceSelection: (token, id, text) => ipcRenderer.invoke('bubble:replace', token, id, text),
   compact: value => ipcRenderer.send('bubble:compact', value),
+  onCodexTask: cb => ipcRenderer.on('bubble:codex-task', (_,token,id,mode,outcome)=>cb(token,id,mode,outcome)),
+  codexMute: (token,muted) => ipcRenderer.send('bubble:codex-mute',token,muted),
   onProgress: cb => ipcRenderer.on('bubble:progress', (_, token, id, phase) => cb(token, id, phase)),
   suggest: (token, text) => ipcRenderer.send('bubble:suggest', token, text),
   onReview: cb => ipcRenderer.on('bubble:review', (_, token, pending = true) => cb(token, pending)),

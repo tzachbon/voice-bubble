@@ -123,3 +123,27 @@ test('mute revokes an edit immediately while the game check is pending', async (
     assert.deepEqual(writes,[]);
   } finally {watcher.stop();}
 });
+
+test('a confirmation dialog can take focus but cannot redirect the edit', async () => {
+  for (const change of ['same','different','muted']) {
+    let focus = 'field', writes = 0;
+    const watcher = watchSelection(()=>{},{
+      read:async()=>focus ? {target:focus,app:'Editor',text:'Original',format:'text'} : null,
+      replace:async()=>!!++writes,stop(){}
+    });
+    try {
+      await tick();
+      const id = 'e'.repeat(32);
+      await watcher.take(1,{id,instruction:'Rewrite this'});
+      const approved = await watcher.confirm(id,async()=>{
+        focus = null;
+        await new Promise(resolve=>setTimeout(resolve,120));
+        if (change === 'muted') await watcher.replace(id,'');
+        focus = change === 'different' ? 'another field' : 'field';
+        return true;
+      });
+      if (approved) await watcher.replace(id,'Edited');
+      assert.equal(writes,change === 'same' ? 1 : 0);
+    } finally {watcher.stop();}
+  }
+});

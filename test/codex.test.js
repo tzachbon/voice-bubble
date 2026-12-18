@@ -6,12 +6,12 @@ const {PassThrough} = require('node:stream');
 const {codexAnswer} = require('../src/codex');
 const {voiceSettings, liveAnswer} = require('../src/live');
 
-function fixture() {
+function fixture(tools) {
   const child = Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough()});
   const sent = [];
   child.stdin.on('data',chunk=>sent.push(JSON.parse(chunk)));
   const controller = new AbortController();
-  const answer = codexAnswer('v=0 offer',controller.signal,(exe,args,options)=>{
+  const answer = codexAnswer('v=0 offer',controller.signal,tools,(exe,args,options)=>{
     assert.ok(args.includes('--stdio'));
     assert.ok(!options.env.OPENAI_API_KEY && !options.env.OP_SERVICE_ACCOUNT_TOKEN);
     return child;
@@ -88,7 +88,7 @@ test('Codex rejects key auth, connected tools and untrusted server requests with
   }
 });
 
-test('Codex IPC rejects device actions, selection and retries after hide, with no Live charges',async()=>{
+test('Codex tools stay native, reject renderer actions, and end on hide without Live charges',async()=>{
   const vm=require('node:vm');
   const file=require.resolve('../src/main');
   const handlers={};
@@ -100,24 +100,99 @@ test('Codex IPC rejects device actions, selection and retries after hide, with n
   const event={sender,senderFrame:sender.mainFrame};
   const context=vm.createContext({
     process,__dirname,sender,
-    require:id=>id==='electron'?electron:id==='./live'?{
+    require:id=>id==='electron'?electron:id==='./selection'?{watchSelection:()=>({stop(){}})}:id==='./live'?{
       liveAnswer:async(_,storage,device)=>{device.live={abort(){}};return {sdp:'v=0 answer'};},
     }:require('node:module').createRequire(file)(id),
   });
   vm.runInContext(require('node:fs').readFileSync(file,'utf8')+`
     settings={...settings,voice:'codex',serverUrl:'https://example.org/',selection:true,liveSelection:true,
-      editSelection:true,computer:true,handsFree:true,planVoice:true,planComputer:true};
+      editSelection:true,computer:true,handsFree:true,planVoice:true,planComputer:false};
     reports={record(){}}; transcript={enabled:()=>false}; meter={};
     bubble={webContents:sender,isVisible:()=>true};state='shown';
   `,context);
   const call=handlers['bubble:begin'](event);
   assert.equal(call.voice,'codex');
-  assert.equal(call.computer,false);
-  assert.equal(call.selection,false);
+  assert.equal(call.computer,true);
+  assert.equal(call.selection,['win32','darwin'].includes(process.platform));
   assert.equal(await handlers['bubble:selection'](event,call.token,1,{}),null);
   assert.equal(await handlers['bubble:replace'](event,call.token,'id','text'),false);
   assert.ok(!await handlers['bubble:task'](event,call.token,{mode:'act'}));
   assert.equal((await handlers['bubble:live'](event,call.token,'offer')).sdp,'v=0 answer');
   electron.ipcMain.emit('bubble:end',event,call.token);
   assert.equal(await handlers['bubble:live'](event,call.token,'offer'),null);
+});
+
+test('only the active Codex thread can call a declared tool once and receive its reply',async()=>{
+  const calls=[];
+  const f=fixture({modes:['view'],run:async(...args)=>{
+    calls.push(args);
+    return {ok:true,text:'Test result'};
+  }});
+  f.begin();
+  const thread=f.sent.find(m=>m.method==='thread/start').params;
+  assert.deepEqual(thread.dynamicTools[0].inputSchema.properties.mode.enum,['view']);
+  f.notify();
+  f.reply(5,{});
+  await f.answer;
+  const invoke=(id,extra={})=>f.emit({id,method:'item/tool/call',params:{
+    threadId:'ours',tool:'voice_bubble',callId:String(id),arguments:{mode:'view',task:'Look at T3'},...extra,
+  }});
+  invoke(10,{threadId:'other'});
+  invoke(11,{tool:'exec'});
+  invoke(12,{arguments:{mode:'act',task:'Click'}});
+  invoke(13,{arguments:{mode:'view',task:'Read',extra:true}});
+  invoke(14);
+  invoke(15,{callId:'14'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,[['view','Look at T3']]);
+  const results=f.sent.filter(m=>m.result);
+  assert.equal(results.length,6);
+  assert.deepEqual(results.filter(m=>m.result.success).map(m=>m.id),[14]);
+  assert.equal(results.find(m=>m.id===14).result.contentItems[0].text,'Test result');
+  f.controller.abort();
+  invoke(16);
+  assert.equal(calls.length,1);
+});
+
+const {codexTools}=require('../src/codex-tools');
+const {deviceSession}=require('../src/device');
+test('Codex uses one local device task, reports progress and cancels work across mute',async()=>{
+  const events=[];
+  let finish;
+  const settings={computer:true};
+  const session=deviceSession({settings,current:()=>true,approve:async()=>true,
+    execute:(_,signal)=>new Promise(resolve=>{finish=()=>resolve('private');signal.onabort=finish;})});
+  const tools=codexTools(session,settings,()=>true,(...args)=>events.push(args));
+  const first=tools.run('view','Look at T3');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(typeof finish,'function');
+  assert.equal(await tools.run('act','Click'),undefined);
+  tools.setMuted(true);
+  tools.setMuted(false);
+  assert.equal(await first,undefined);
+  assert.equal(events[0][1],'view');
+  assert.equal(events.at(-1)[2],'cancelled');
+  tools.setMuted(true);
+  assert.equal(await tools.run('view','Read screen'),undefined);
+  assert.deepEqual(codexTools(session,{},()=>true,()=>{}).modes,[]);
+});
+test('Codex reads one selection and replaces only its approved edit ticket',async()=>{
+  const changes=[];
+  const session={revision:12,cancel(){},selection:{
+    async take(rev,req){assert.equal(rev,12);session.ticket=req.id;return {app:'Editor',format:'Markdown',text:'**test**'};},
+    confirm(id,ask){assert.equal(id,session.ticket);return ask();},
+    async replace(id,text){assert.equal(id,session.ticket);changes.push(text);return true;},
+  }};
+  let allow=false;
+  const tools=codexTools(session,{computer:true,handsFree:true,editSelection:true},()=>true,()=>{},async()=>allow);
+  assert.equal(await tools.run('replace','x'),undefined);
+  const read=await tools.run('selection','Rewrite this');
+  assert.equal(JSON.parse(read.text).format,'Markdown');
+  assert.equal((await tools.run('replace','x')).ok,false);
+  assert.deepEqual(changes,['']);
+  allow=true;
+  await tools.run('selection','Rewrite this');
+  assert.equal((await tools.run('replace','New')).ok,true);
+  assert.equal(await tools.run('replace','Again'),undefined);
+  assert.deepEqual(changes,['','New']);
 });

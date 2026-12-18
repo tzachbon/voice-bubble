@@ -52,6 +52,13 @@ let hasLiveKey = false;
 function renderVoice() {
   const codex = byId('codexVoice').checked;
   byId('codexOptions').hidden = !codex;
+  const showUsage = byId('liveVoice').checked && !byId('voice').hidden;
+  byId('usageSummary').hidden = !showUsage;
+  clearInterval(usageTimer);
+  if (showUsage) {
+    void refreshUsage();
+    usageTimer = setInterval(refreshUsage, 5000);
+  }
   byId('liveOptions').hidden = codex || (!byId('liveVoice').checked && !hasLiveKey);
   byId('voiceNote').hidden = codex;
   byId('removeLive').hidden = !hasLiveKey;
@@ -154,11 +161,7 @@ function choosePanel(name) {
   byId('reasoning').hidden = name !== 'reasoning';
   if (name === 'reasoning') showSource(byId('planComputer').checked);
   byId('voice').hidden = name !== 'voice';
-  clearInterval(usageTimer);
-  if (name === 'voice') {
-    void refreshUsage();
-    usageTimer = setInterval(refreshUsage, 5000);
-  }
+  renderVoice();
   byId('memory').hidden = name !== 'memory';
   byId('assistant').hidden = name !== 'assistant';
   byId('provider').hidden = name !== 'provider';

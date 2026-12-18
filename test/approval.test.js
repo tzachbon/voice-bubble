@@ -195,3 +195,15 @@ test('opted-in computer agent sends the screenshot to the selected ChatGPT model
   const session = localAgent(electron,{getBounds:()=>({})},config,()=>true,{plan,checkAccess:async()=>{}});
   assert.equal(await session.request(session.token,request),'Mock vision reply');
 });
+
+test('Codex hands-free does not silently grant app changes or diagnostic captures',async()=>{
+  const prompts=[];
+  const {session}=setup(async()=>{},prompts,{...settings,voice:'codex',handsFree:true});
+  for(const [mode,task] of [['act','Click the message box'],['capture','Save a report']]) {
+    const id=(mode==='act'?'b':'c').repeat(32);
+    assert.equal(await session.request(session.token,{mode,task,id}),'Request cancelled.');
+  }
+  assert.equal(prompts.length,2);
+  assert.match(prompts[0][1].detail,/OpenAI/);
+  assert.ok(prompts.every(([,o])=>o.defaultId===0));
+});

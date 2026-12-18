@@ -31,7 +31,7 @@ async function liveAnswer(settings, storage, session, offer, request = fetch) {
     return {error:'Invalid Live request.'};
   }
   const controller = session.live = new AbortController();
-  if (codex) return require('./codex').codexAnswer(offer, controller.signal);
+  if (codex) return require('./codex').codexAnswer(offer, controller.signal, session.codex);
   let secret;
   try {
     secret = JSON.parse(storage.decryptString(Buffer.from(settings.liveKey,'base64')));
