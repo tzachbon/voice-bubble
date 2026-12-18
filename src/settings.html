@@ -72,26 +72,43 @@
         <p id="voiceNote" class="hint">Both modes load the bubble from your server. Pause or close to end a call. GPT-Live asks before changing apps or saving a report.</p>
       </section>
       <section id="reasoning" hidden>
-        <h2>Use your ChatGPT plan</h2>
-        <p class="hint">Choose which requests use your plan or credits. Unchecked options keep your current providers. GPT-Live audio still needs an API key.</p>
-        <div class="accountRow">
-          <button id="signIn" type="button">Continue with ChatGPT</button>
-          <span id="accountName" hidden></span>
-          <button type="button" id="signOut" hidden>Sign out</button>
-          <button type="button" id="manageUsage">Manage usage</button>
+        <div class="sources" role="group" aria-label="Reasoning providers">
+          <button type="button" id="chatSource" aria-controls="chatOptions" aria-pressed="false">ChatGPT</button>
+          <button type="button" id="apiSource" aria-controls="apiOptions" aria-pressed="true">OpenAI-compatible API</button>
         </div>
-        <p class="hint" role="status" id="accountStatus"></p>
-        <div id="choices" hidden>
-          <label for="planModel">Reasoning model</label>
-          <select id="planModel"></select>
-          <label class="login"><input type="checkbox" id="planVoice"> Self-hosted conversations</label>
-          <p class="hint">Your voice server handles audio and can request replies from ChatGPT while the bubble is open. Text, preferences, shared selections and tool results go to OpenAI.</p>
-          <label class="login"><input type="checkbox" id="planComputer"> Computer and screen tasks</label>
-          <p class="hint">When Computer is enabled, app controls and requested screenshots go to OpenAI. Changing this provider resets hands-free access.</p>
+        <div id="chatOptions" hidden>
+          <p class="hint" id="chatIntro">Sign in to use models included in your ChatGPT plan.</p>
+          <div class="accountRow">
+            <button id="signIn" type="button">Continue with ChatGPT</button>
+            <span id="accountName" hidden></span>
+            <button type="button" id="signOut" hidden>Sign out</button>
+            <button type="button" id="manageUsage">Manage usage</button>
+          </div>
+          <p class="hint" role="status" id="accountStatus"></p>
+          <div id="choices" hidden>
+            <label for="planModel">Reasoning model</label>
+            <select id="planModel"></select>
+            <label class="login"><input type="checkbox" id="planVoice"> Use ChatGPT for self-hosted conversations</label>
+            <p class="hint">Your server handles audio. OpenAI receives text, preferences, shared selections and tool results. GPT-Live uses its own key.</p>
+            <label class="login"><input type="radio" name="computerProvider" id="planComputer"> Use ChatGPT for computer and screen tasks</label>
+            <p class="hint">Sends app controls and requested screenshots to OpenAI. Switching models or providers resets hands-free access.</p>
+          </div>
+        </div>
+        <div id="apiOptions">
+          <label class="login"><input type="radio" name="computerProvider" id="apiComputer"> Use this API for computer and screen tasks</label>
+          <p class="hint">Your provider receives app controls and requested screenshots. Switching models or providers resets hands-free access.</p>
+          <label for="apiBase">Base URL</label>
+          <input id="apiBase" type="url" placeholder="http://localhost:11434/v1" autocomplete="off" spellcheck="false">
+          <div class="models">
+            <div><label for="model">Action model</label><input id="model" placeholder="Model ID" autocomplete="off" spellcheck="false"></div>
+            <div><label for="visionModel">Vision model</label><input id="visionModel" placeholder="Same as action model" autocomplete="off" spellcheck="false"></div>
+          </div>
+          <label for="key">API key</label><input id="key" type="password" autocomplete="off" placeholder="Optional for local models">
+          <label id="forgetLabel" class="login" hidden><input id="forget" type="checkbox"> Remove saved key</label>
         </div>
         <dialog id="welcomePlan">
           <h2>ChatGPT is connected</h2>
-          <p>Select which requests use your ChatGPT plan, then save. You can manage usage in ChatGPT settings.</p>
+          <p>Choose how to use your plan, then save. You can manage usage in ChatGPT settings.</p>
           <button type="button" id="gotIt">Got it</button>
         </dialog>
       </section>
@@ -124,14 +141,7 @@
         <label class="login"><input id="handsFree" type="checkbox"> Hands-free access (screen only on GPT-Live)</label>
         <label id="gamesLabel" class="login" hidden><input id="allowDuringGames" type="checkbox"> Allow screen access and app control during games</label>
         <p class="hint">While visible, the bubble can share your screen or app controls with your model and act on speech it hears. Hide it to stop.</p>
-        <label for="apiBase">OpenAI-compatible base URL</label>
-        <input id="apiBase" type="url" placeholder="http://localhost:11434/v1" autocomplete="off" spellcheck="false">
-        <div class="models">
-          <div><label for="model">Action model</label><input id="model" placeholder="Model ID" autocomplete="off" spellcheck="false"></div>
-          <div><label for="visionModel">Vision model</label><input id="visionModel" placeholder="Same as action model" autocomplete="off" spellcheck="false"></div>
-        </div>
-        <label for="key">API key</label><input id="key" type="password" autocomplete="off" placeholder="Optional for local models">
-        <label id="forgetLabel" class="login" hidden><input id="forget" type="checkbox"> Remove saved key</label>
+        <button type="button" id="configureModels">Choose models in Reasoning <span aria-hidden="true">→</span></button>
       </div>
       <p id="error" role="alert"></p>
       <div id="actions">

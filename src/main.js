@@ -437,7 +437,7 @@ ipcMain.handle('settings:save', async (e, values) => {
   try {
     agent = provider(settings, values, require('electron').safeStorage);
   } catch {
-    return { ok: false, error: 'Check the Computer tab. Use HTTPS or localhost, a model ID and a valid key.' };
+    return { ok: false, error: 'Check Reasoning → OpenAI-compatible API. Use HTTPS or localhost, a model ID and a valid key.' };
   }
   let voice;
   try {

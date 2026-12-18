@@ -77,12 +77,13 @@ async function showAccount(action) {
     ? 'Signed out locally. Disconnect Voice Bubble in ChatGPT settings to confirm revocation.' : '');
   if (result.connected === undefined) return;
   accountLoaded = !result.error;
-  button.hidden = !!result.connected;
+  byId('chatIntro').hidden = button.hidden = !!result.connected;
   byId('signOut').hidden = byId('accountName').hidden = byId('choices').hidden = !result.connected;
   byId('accountName').textContent = result.email || 'Signed in';
   if (!result.connected) {
     if (byId('planComputer').checked) resetAccess();
-    byId('planComputer').checked = byId('planVoice').checked = false;
+    byId('apiComputer').checked = true;
+    byId('planVoice').checked = false;
     byId('planModel').replaceChildren();
     return;
   }
@@ -105,14 +106,27 @@ byId('signIn').onclick = () => byId('signIn').textContent === 'Cancel sign-in'
 byId('signOut').onclick = () => showAccount('logout');
 byId('manageUsage').onclick = () => window.settings.plan('usage');
 byId('gotIt').onclick = () => byId('welcomePlan').close();
-byId('planComputer').onchange = resetAccess;
+byId('apiComputer').onchange = byId('planComputer').onchange = resetAccess;
+function showSource(chat) {
+  byId('chatSource').setAttribute('aria-pressed', String(chat));
+  byId('apiSource').setAttribute('aria-pressed', String(!chat));
+  byId('chatOptions').hidden = !chat;
+  byId('apiOptions').hidden = chat;
+  if (chat && !accountLoaded) void showAccount('status');
+}
+byId('chatSource').onclick = () => showSource(true);
+byId('apiSource').onclick = () => showSource(false);
+byId('configureModels').onclick = () => {
+  choosePanel('reasoning');
+  byId(byId('planComputer').checked ? 'chatSource' : 'apiSource').focus();
+};
 byId('planModel').onchange = () => { if (byId('planComputer').checked) resetAccess(); };
 const panels = ['general', 'voice', 'reasoning', 'assistant', 'memory', 'provider'];
 function choosePanel(name) {
   for (const tab of panels) byId(tab + 'Tab').setAttribute('aria-pressed', String(tab === name));
   for (const id of ['server', 'shortcut', 'appearance']) byId(id).hidden = name !== 'general';
   byId('reasoning').hidden = name !== 'reasoning';
-  if (name === 'reasoning' && !accountLoaded) void showAccount('status');
+  if (name === 'reasoning') showSource(byId('planComputer').checked);
   byId('voice').hidden = name !== 'voice';
   byId('memory').hidden = name !== 'memory';
   byId('assistant').hidden = name !== 'assistant';
@@ -220,7 +234,8 @@ back.addEventListener('click', () => {
 });
 server.addEventListener('input', () => {
   error.textContent = '';
-  byId('planVoice').checked = byId('planComputer').checked = false;
+  byId('planVoice').checked = false;
+  byId('apiComputer').checked = true;
   if (step === 'settings' && (hasLiveKey || byId('liveVoice').checked)) {
     byId('selfVoice').checked = true;
     byId('openAIKey').value = '';
@@ -303,7 +318,7 @@ window.settings.get().then((settings) => {
   opacity.value = settings.opacity;
   byId('percent').value = opacity.value + '%';
   byId('planVoice').checked = !!settings.planVoice;
-  byId('planComputer').checked = !!settings.planComputer;
+  byId(settings.planComputer ? 'planComputer' : 'apiComputer').checked = true;
   if (settings.planModel) byId('planModel').add(new Option(settings.planModel,settings.planModel));
   byId('liveSelection').checked = settings.liveSelection === true;
   hasLiveKey = !!settings.hasLiveKey;
