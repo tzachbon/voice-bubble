@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Voice Bubble Settings</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 20px; color: #222; background: #fafafa; }
+  label { display: block; margin: 0 0 4px; font-weight: 600; }
+  input { width: 100%; box-sizing: border-box; padding: 6px 8px; margin-bottom: 14px; font: inherit; }
+  small { display: block; margin: -10px 0 14px; color: #666; }
+  #error { color: #b00020; min-height: 1.2em; margin: 0 0 10px; }
+  button { padding: 6px 16px; font: inherit; }
+  @media (prefers-color-scheme: dark) { body { color: #eee; background: #222; } small { color: #aaa; } #error { color: #ff6b81; } }
+</style>
+</head>
+<body>
+<form id="form">
+  <label for="serverUrl">Server URL</label>
+  <input id="serverUrl" type="url" required placeholder="https://your-server.example:8464" autofocus>
+  <label for="hotkey">Hotkey</label>
+  <input id="hotkey" required placeholder="CommandOrControl+Shift+Space">
+  <small>Electron accelerator, for example CommandOrControl+Shift+Space or Alt+F9.</small>
+  <p id="error" role="alert"></p>
+  <button type="submit">Save</button>
+</form>
+<script>
+  const $ = (id) => document.getElementById(id);
+  window.settings.get().then((s) => { $('serverUrl').value = s.serverUrl; $('hotkey').value = s.hotkey; $('error').textContent = s.error || ''; });
+  $('form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('error').textContent = '';
+    const res = await window.settings.save({ serverUrl: $('serverUrl').value, hotkey: $('hotkey').value });
+    if (!res.ok) $('error').textContent = res.error;
+  });
+</script>
+</body>
+</html>

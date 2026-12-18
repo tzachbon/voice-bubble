@@ -1,0 +1,37 @@
+{
+  "name": "voice-bubble",
+  "version": "0.1.0",
+  "description": "Hotkey-summoned floating voice bubble that loads a voice-assistant page from your own server.",
+  "main": "src/main.js",
+  "author": "Tzach Bonfil",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "dist": "electron-builder"
+  },
+  "build": {
+    "appId": "app.voicebubble",
+    "productName": "Voice Bubble",
+    "files": ["src/**", "assets/**"],
+    "win": { "target": "nsis" },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true },
+    "mac": {
+      "target": [{ "target": "dmg", "arch": ["arm64", "x64"] }],
+      "category": "public.app-category.productivity",
+      "identity": "-",
+      "hardenedRuntime": true,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Voice Bubble uses the microphone to talk to your voice assistant.",
+        "LSUIElement": true
+      }
+    }
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  }
+}
