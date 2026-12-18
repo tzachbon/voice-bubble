@@ -62,7 +62,14 @@
           <label><input type="radio" name="voice" id="liveVoice">
             <span>GPT-Live 1.2<small>OpenAI audio costs $0.05 per minute, even on mute.</small></span>
           </label>
+          <label><input type="radio" name="voice" id="codexVoice">
+            <span>Codex Voice <em>Experimental</em><small>Talk using your local Codex CLI and ChatGPT plan.</small></span>
+          </label>
         </fieldset>
+        <div id="codexOptions" hidden>
+          <p id="codexStatus"></p>
+          <p class="hint">Audio goes to OpenAI. Each call starts a temporary conversation. Screen, selection, desktop actions and saved preferences stay off.</p>
+        </div>
         <div id="liveOptions" hidden>
           <label for="openAIKey">OpenAI project key</label>
           <input type="password" id="openAIKey" autocomplete="off" spellcheck="false" placeholder="sk-proj-…">
@@ -70,7 +77,7 @@
           <label class="login"><input type="checkbox" id="liveSelection"> Let OpenAI read selections when sharing is on</label>
           <p class="hint">Your key stays encrypted here. OpenAI receives voice, saved preferences, task results and any selections you share.</p>
         </div>
-        <p id="voiceNote" class="hint">Both modes load the bubble from your server. Pause or close to end a call. GPT-Live asks before changing apps or saving a report.</p>
+        <p id="voiceNote" class="hint">Pause or close to end a call. GPT-Live asks before changing apps or saving a report.</p>
       </section>
       <dialog id="liveUsage" aria-labelledby="usageTitle">
         <div class="row"><h2 id="usageTitle">GPT-Live usage</h2>

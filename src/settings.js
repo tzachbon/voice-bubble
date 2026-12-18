@@ -50,12 +50,15 @@ byId('add').onclick = () => {
 };
 let hasLiveKey = false;
 function renderVoice() {
-  byId('liveOptions').hidden = !byId('liveVoice').checked && !hasLiveKey;
+  const codex = byId('codexVoice').checked;
+  byId('codexOptions').hidden = !codex;
+  byId('liveOptions').hidden = codex || (!byId('liveVoice').checked && !hasLiveKey);
+  byId('voiceNote').hidden = codex;
   byId('removeLive').hidden = !hasLiveKey;
   byId('openAIKey').placeholder = hasLiveKey ? 'Saved on this device · Leave blank to keep' : 'sk-proj-…';
 }
 byId('voice').onchange = event => {
-  if (event.target === byId('liveVoice')) byId('forgetLive').checked = false;
+  if (event.target === byId('liveVoice') || event.target === byId('codexVoice')) byId('forgetLive').checked = false;
   if (byId('forgetLive').checked) {
     byId('selfVoice').checked = true;
     byId('openAIKey').value = '';
@@ -311,8 +314,8 @@ form.addEventListener('submit', async (event) => {
         planModel: byId('planModel').value, planVoice: byId('planVoice').checked,
         planComputer: byId('planComputer').checked,
         liveSelection: byId('liveSelection').checked,
-        voice: byId('liveVoice').checked ? 'live' : 'self',
-        openAIKey: byId('openAIKey').value.trim(), forgetLive: byId('forgetLive').checked,
+        voice: byId('codexVoice').checked ? 'codex' : byId('liveVoice').checked ? 'live' : 'self',
+        openAIKey: byId('codexVoice').checked ? '' : byId('openAIKey').value.trim(), forgetLive: byId('forgetLive').checked,
         selection: byId('selection').checked,
         editSelection: byId('editSelection').checked,
         displayName: byId('displayName').value, memory: byId('notes').value, reviewed,
@@ -351,7 +354,11 @@ window.settings.get().then((settings) => {
   byId('liveSelection').checked = settings.liveSelection === true;
   hasLiveKey = !!settings.hasLiveKey;
   byId('liveVoice').checked = settings.voice === 'live';
-  byId('selfVoice').checked = !byId('liveVoice').checked;
+  byId('codexVoice').checked = settings.voice === 'codex';
+  byId('selfVoice').checked = !byId('liveVoice').checked && !byId('codexVoice').checked;
+  byId('codexStatus').textContent = settings.codexInstalled
+    ? 'Codex CLI found. Calls use its ChatGPT sign-in and plan limits.'
+    : 'Install Codex CLI and run codex login with ChatGPT to use voice.';
   renderVoice();
   byId('selection').checked = settings.selection === true;
   byId('editSelection').checked = settings.editSelection === true;

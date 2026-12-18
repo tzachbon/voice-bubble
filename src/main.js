@@ -48,7 +48,7 @@ function notifyPersonal() {
 
 let standbyReader;
 function prepareReader() {
-  if (app.isQuitting || !settings.selection || !origin) {
+  if (app.isQuitting || settings.voice === 'codex' || !settings.selection || !origin) {
     standbyReader?.stop();
     standbyReader = null;
   } else if (!device && !standbyReader && process.platform === 'win32') {
@@ -60,10 +60,10 @@ function prepareReader() {
 function endDevice() {
   if (device) reports.record('session ended');
   device?.reasoning?.stop();
-  if (device?.live) meter.end(device.token);
+  if (device?.live && !device.codex) meter.end(device.token);
   device?.live?.abort();
   device?.selection?.stop();
-  device?.end();
+  device?.end?.();
   device = null;
   prepareReader();
 }
@@ -96,7 +96,7 @@ function bubbleSession() {
     allowPermission(permission, requestingOrigin, [details.mediaType], origin));
   // An older server page may always POST /start. Never let that silently switch a Live call.
   ses.webRequest.onBeforeRequest((details, done) => {
-    done({cancel: settings.voice === 'live' && details.method === 'POST' &&
+    done({cancel: settings.voice !== 'self' && details.method === 'POST' &&
       sameOrigin(details.url, origin) && new URL(details.url).pathname.endsWith('/start')});
   });
   ses.setDevicePermissionHandler(() => false);
@@ -141,7 +141,7 @@ function createBubble() {
   wc.on('will-redirect', guard);
   // ponytail: all popups denied, even same-origin. Add a same-origin allow when a page needs one.
   wc.setWindowOpenHandler(() => { log('blocked window.open'); return { action: 'deny' }; });
-  wc.on('did-finish-load', () => { log('page loaded'); if (state === 'shown' && (settings.voice !== 'live' || liveStartAllowed)) wc.send('bubble:show'); });
+  wc.on('did-finish-load', () => { log('page loaded'); if (state === 'shown' && (settings.voice === 'self' || liveStartAllowed)) wc.send('bubble:show'); });
   wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => { if (isMainFrame) log('page failed'); });
   bubble.on('close', (e) => { if (!app.isQuitting) { e.preventDefault(); hideBubble(); } });
   loadBubblePage();
@@ -244,7 +244,7 @@ ipcMain.on('bubble:compact', (e, compact) => {
   bubble.setBounds({ ...bounds, y: Math.max(area.y, bounds.y + bounds.height - height), height });
 });
 ipcMain.on('bubble:suggest', (e, token, text) => {
-  if (!device || device.token !== token || !trustedPage(e.sender, e.senderFrame)) return;
+  if (!device || device.codex || device.token !== token || !trustedPage(e.sender, e.senderFrame)) return;
   const candidate = suggestion(text);
   if (!candidate || pendingMemory || settings.memory.split('\n').includes(candidate)) return;
   pendingMemory = candidate;
@@ -254,6 +254,11 @@ ipcMain.on('bubble:suggest', (e, token, text) => {
 ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
   if (!trustedPage(sender, senderFrame)) return null;
   endDevice();
+  if (settings.voice === 'codex') {
+    device = {token:require('node:crypto').randomUUID(),codex:true};
+    reports.record('session started');
+    return {token:device.token, voice:'codex', transcript:transcript.enabled(), computer:false, selection:false};
+  }
   const drafts = { text:latestDraft, changed() { latestDraft = this.text; notifyPersonal(); } };
   const session = localAgent(require('electron'), bubble, settings,
     () => device === session && trustedPage(sender, senderFrame), {
@@ -288,7 +293,7 @@ ipcMain.handle('bubble:live', async (e, token, offer) => {
   liveStartAllowed = false;
   const frame = e.senderFrame;
   const answer = await liveAnswer(settings, require('electron').safeStorage, current, offer);
-  if (answer.sdp) {
+  if (answer.sdp && !current.codex) {
     meter.start(token, frame);
     if (!valid()) meter.end(token);
   }
@@ -312,7 +317,7 @@ ipcMain.on('bubble:end', (e, token) => {
   if (trustedPage(e.sender, e.senderFrame) && token === device?.token) endDevice();
 });
 ipcMain.handle('bubble:task', (e, token, request) => {
-  if (trustedPage(e.sender, e.senderFrame)) return device?.request(token, request);
+  if (trustedPage(e.sender, e.senderFrame)) return device?.request?.(token, request);
   return '';
 });
 
@@ -406,14 +411,14 @@ ipcMain.handle('settings:live-usage', e => fromSettings(e) ? meter.read() : null
 ipcMain.handle('settings:get', (e) => {
   if (!fromSettings(e)) return null;
   const { encryptedKey, liveKey, ...publicSettings } = settings;
-  return { ...publicSettings, hasLiveKey: !!liveKey, pendingMemory, latestDraft, hasKey: !!encryptedKey, error: startupError, onboarding, isMac, isWindows: process.platform === 'win32' };
+  return { ...publicSettings, codexInstalled:!!require('./codex').codexPath(), hasLiveKey: !!liveKey, pendingMemory, latestDraft, hasKey: !!encryptedKey, error: startupError, onboarding, isMac, isWindows: process.platform === 'win32' };
 });
 ipcMain.on('settings:dismiss', (e, key, text) => {
   if (!fromSettings(e)) return;
   if (key === 'memory' && text === pendingMemory) pendingMemory = '';
   if (key === 'draft' && text === latestDraft) {
     latestDraft = '';
-    if (device) device.drafts.text = '';
+    if (device?.drafts) device.drafts.text = '';
   }
   notifyPersonal();
   if (device && !pendingMemory) bubble.webContents.send('bubble:review', device.token, false);
