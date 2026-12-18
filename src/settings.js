@@ -62,10 +62,57 @@ byId('voice').onchange = event => {
   }
   renderVoice();
 };
-const panels = ['general', 'voice', 'assistant', 'memory', 'provider'];
+let accountLoaded = false;
+async function showAccount(action) {
+  const button = byId('signIn');
+  button.textContent = action === 'login' ? 'Cancel sign-in' : 'Continue with ChatGPT';
+  button.disabled = action !== 'login';
+  byId('signOut').disabled = true;
+  byId('accountStatus').textContent = action === 'login' ? 'Finish signing in in your browser.' : 'Checking account…';
+  const result = await window.settings.plan(action).catch(()=>null);
+  if (!result) return;
+  button.disabled = byId('signOut').disabled = false;
+  button.textContent = 'Continue with ChatGPT';
+  byId('accountStatus').textContent = result.error || (result.revoked === false
+    ? 'Signed out locally. Disconnect Voice Bubble in ChatGPT settings to confirm revocation.' : '');
+  if (result.connected === undefined) return;
+  accountLoaded = !result.error;
+  button.hidden = !!result.connected;
+  byId('signOut').hidden = byId('accountName').hidden = byId('choices').hidden = !result.connected;
+  byId('accountName').textContent = result.email || 'Signed in';
+  if (!result.connected) {
+    if (byId('planComputer').checked) resetAccess();
+    byId('planComputer').checked = byId('planVoice').checked = false;
+    byId('planModel').replaceChildren();
+    return;
+  }
+  const select = byId('planModel'), prior = select.value;
+  if (result.models.length) {
+    select.replaceChildren(...result.models.map(m=>new Option(m.name,m.slug)));
+    if (prior && result.models.some(m=>m.slug===prior)) select.value = prior;
+    else if (prior) {
+      select.prepend(new Option('Choose a replacement model',''));
+      select.value = '';
+    }
+  } else if (!result.error) byId('accountStatus').textContent = 'No eligible models found. Check your ChatGPT plan.';
+  if (result.welcome) byId('welcomePlan').showModal();
+}
+function resetAccess() {
+  for (const id of ['handsFree','allowDuringGames','editSelection']) byId(id).checked = false;
+}
+byId('signIn').onclick = () => byId('signIn').textContent === 'Cancel sign-in'
+  ? window.settings.plan('cancel') : showAccount('login');
+byId('signOut').onclick = () => showAccount('logout');
+byId('manageUsage').onclick = () => window.settings.plan('usage');
+byId('gotIt').onclick = () => byId('welcomePlan').close();
+byId('planComputer').onchange = resetAccess;
+byId('planModel').onchange = () => { if (byId('planComputer').checked) resetAccess(); };
+const panels = ['general', 'voice', 'reasoning', 'assistant', 'memory', 'provider'];
 function choosePanel(name) {
   for (const tab of panels) byId(tab + 'Tab').setAttribute('aria-pressed', String(tab === name));
   for (const id of ['server', 'shortcut', 'appearance']) byId(id).hidden = name !== 'general';
+  byId('reasoning').hidden = name !== 'reasoning';
+  if (name === 'reasoning' && !accountLoaded) void showAccount('status');
   byId('voice').hidden = name !== 'voice';
   byId('memory').hidden = name !== 'memory';
   byId('assistant').hidden = name !== 'assistant';
@@ -173,6 +220,7 @@ back.addEventListener('click', () => {
 });
 server.addEventListener('input', () => {
   error.textContent = '';
+  byId('planVoice').checked = byId('planComputer').checked = false;
   if (step === 'settings' && (hasLiveKey || byId('liveVoice').checked)) {
     byId('selfVoice').checked = true;
     byId('openAIKey').value = '';
@@ -217,6 +265,8 @@ form.addEventListener('submit', async (event) => {
       const chosen = record.hidden ? accelerator.value.trim() : hotkey;
       const result = await window.settings.save({
         serverUrl: server.value.trim(), hotkey: chosen, launchAtLogin: byId('login').checked,
+        planModel: byId('planModel').value, planVoice: byId('planVoice').checked,
+        planComputer: byId('planComputer').checked,
         liveSelection: byId('liveSelection').checked,
         voice: byId('liveVoice').checked ? 'live' : 'self',
         openAIKey: byId('openAIKey').value.trim(), forgetLive: byId('forgetLive').checked,
@@ -252,6 +302,9 @@ window.settings.get().then((settings) => {
   byId('login').checked = settings.launchAtLogin;
   opacity.value = settings.opacity;
   byId('percent').value = opacity.value + '%';
+  byId('planVoice').checked = !!settings.planVoice;
+  byId('planComputer').checked = !!settings.planComputer;
+  if (settings.planModel) byId('planModel').add(new Option(settings.planModel,settings.planModel));
   byId('liveSelection').checked = settings.liveSelection === true;
   hasLiveKey = !!settings.hasLiveKey;
   byId('liveVoice').checked = settings.voice === 'live';

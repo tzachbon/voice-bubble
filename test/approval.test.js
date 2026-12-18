@@ -176,3 +176,22 @@ test('a Live transcript prefix cannot change apps or save a report without confi
   assert.equal(prompts.length,2);
   assert.match(prompts[0][1].detail,/OpenAI/);
 });
+
+test('opted-in computer agent sends the screenshot to the selected ChatGPT model', async () => {
+  const electron = {
+    app:{isPackaged:false},
+    screen:{getDisplayMatching:()=>({id:1})},
+    desktopCapturer:{getSources:async()=>[
+      {display_id:'1',thumbnail:{isEmpty:()=>false,toJPEG:()=>Buffer.from('fixture')}},
+    ]},
+  };
+  const plan = {infer:async(model,{input},signal)=>{
+    assert.equal(model,'chosen');
+    assert.equal(signal.aborted,false);
+    assert.equal(input[1].content[1].type,'input_image');
+    return 'Mock vision reply';
+  }};
+  const config = {...settings,planComputer:true,planModel:'chosen',handsFree:true,encryptedKey:'unused'};
+  const session = localAgent(electron,{getBounds:()=>({})},config,()=>true,{plan,checkAccess:async()=>{}});
+  assert.equal(await session.request(session.token,request),'Mock vision reply');
+});

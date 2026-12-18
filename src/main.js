@@ -21,7 +21,13 @@ const log = event => {
 
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
-let settingsFile;
+const {chatGPT,reasoningSession} = require('./chatgpt');
+let settingsFile, plan;
+function account() {
+  if (!plan) plan = chatGPT(path.join(app.getPath('userData'),'chatgpt.json'),
+    require('electron').safeStorage, url=>require('electron').shell.openExternal(url));
+  return plan;
+}
 let settings = { ...DEFAULTS };
 let origin = null; // the only origin the bubble may load, navigate to or get the mic for
 let startupError = '';
@@ -53,6 +59,7 @@ function prepareReader() {
 
 function endDevice() {
   if (device) reports.record('session ended');
+  device?.reasoning?.stop();
   device?.live?.abort();
   device?.selection?.stop();
   device?.end();
@@ -249,8 +256,13 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
   const drafts = { text:latestDraft, changed() { latestDraft = this.text; notifyPersonal(); } };
   const session = localAgent(require('electron'), bubble, settings,
     () => device === session && trustedPage(sender, senderFrame), {
-      reports, drafts, onProgress: (token, id, phase) => sender.send('bubble:progress', token, id, phase),
+      plan: settings.planComputer ? account() : null, reports, drafts, onProgress: (token, id, phase) => sender.send('bubble:progress', token, id, phase),
     });
+  if (settings.planVoice && settings.voice === 'self') {
+    session.reasoning = reasoningSession(account(),settings.planModel,
+      () => device === session && trustedPage(sender,senderFrame),
+      (id,part) => sender.send('bubble:reason-result',session.token,id,part));
+  }
   session.drafts = drafts;
   device = session;
   if (settings.selection && (settings.voice !== 'live' || settings.liveSelection) && ['win32','darwin'].includes(process.platform)) {
@@ -262,7 +274,11 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
   reports.record('session started');
   const instructions = [settings.instructions, settings.displayName && 'Preferred name: ' + settings.displayName,
     settings.memory && 'Approved preferences:\n' + settings.memory].filter(Boolean).join('\n');
-  return { token: device.token, voice: settings.voice, transcript: transcript.enabled(), instructions, selection: !!session.selection && (settings.voice !== 'live' || settings.liveSelection), editSelection: settings.voice !== 'live' && !!session.selection && settings.editSelection, review: !!pendingMemory, computer: settings.computer, diagnostics: true };
+  return { token: device.token, planVoice: !!session.reasoning, planComputer: settings.planComputer, voice: settings.voice, transcript: transcript.enabled(), instructions, selection: !!session.selection && (settings.voice !== 'live' || settings.liveSelection), editSelection: settings.voice !== 'live' && !!session.selection && settings.editSelection, review: !!pendingMemory, computer: settings.computer, diagnostics: true };
+});
+ipcMain.on('bubble:reason',(e,token,id,packet)=>{
+  if (device?.reasoning && device.token === token && trustedPage(e.sender,e.senderFrame))
+    void device.reasoning.run(id,packet);
 });
 ipcMain.handle('bubble:live', async (e, token, offer) => {
   const current = device;
@@ -334,6 +350,7 @@ function openSettings() {
   settingsWin.webContents.on('will-navigate', (e) => e.preventDefault());
   settingsWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   settingsWin.on('closed', () => {
+    plan?.cancel();
     settingsWin = null; onboarding = false;
     bubble?.setOpacity(settings.opacity / 100);
   });
@@ -345,6 +362,35 @@ function openSettings() {
 
 const fromSettings = (e) => settingsWin && e.sender === settingsWin.webContents
   && e.senderFrame === settingsWin.webContents.mainFrame;
+
+let changingAccount = false;
+ipcMain.handle('settings:plan', async (e,action) => {
+  if (!fromSettings(e)) return;
+  if (action === 'cancel') { plan?.cancel(); return; }
+  if (action === 'usage') return require('electron').shell.openExternal('https://chatgpt.com/settings/usage');
+  if (changingAccount) return {error:'Finish the current sign-in first.'};
+  changingAccount = true;
+  try {
+    const client = account();
+    if (action === 'logout') {
+      const next = {...settings,planVoice:false,planComputer:false,planModel:''};
+      if (settings.planComputer) Object.assign(next,{handsFree:false,allowDuringGames:false,editSelection:false});
+      saveSettings(settingsFile,next);
+      settings = next;
+      endDevice();
+      await hideBubble();
+      const revoked = await client.logout();
+      return {connected:false,revoked};
+    }
+    const welcome = action === 'login' && await client.login();
+    const status = client.status();
+    if (!status.connected) return status;
+    try { return {...await client.catalog(),welcome}; }
+    catch { return {...status,welcome,error:'Could not fetch models. Retry or sign out and reconnect.'}; }
+  } catch {
+    return {error:'Could not complete the account change. Check ChatGPT plan access and try again.'};
+  } finally { changingAccount=false; }
+});
 
 ipcMain.handle('settings:get', (e) => {
   if (!fromSettings(e)) return null;
@@ -399,6 +445,17 @@ ipcMain.handle('settings:save', async (e, values) => {
   } catch (err) {
     return {ok:false, error:err.message};
   }
+  const usage = {planVoice:values.planVoice === true,planComputer:values.planComputer === true,planModel:''};
+  if (changingAccount) return {ok:false,error:'Finish the ChatGPT account change first.'};
+  if (usage.planVoice || usage.planComputer) {
+    try {
+      const status = account().status();
+      if (!status.connected || settings.serverUrl !== serverUrl ||
+          !(status.models.some(m => m.slug === values.planModel) || values.planModel === settings.planModel && settings.planModel))
+        throw Error();
+      usage.planModel = values.planModel;
+    } catch { return {ok:false,error:'Connect ChatGPT and choose a model under Reasoning.'}; }
+  }
   const previous = origin && !startupError ? settings.hotkey : null;
   const restore = () => {
     globalShortcut.unregisterAll();
@@ -410,12 +467,12 @@ ipcMain.handle('settings:save', async (e, values) => {
   }
   const urlChanged = serverUrl !== settings.serverUrl;
   const launchAtLogin = typeof values.launchAtLogin === 'boolean' ? values.launchAtLogin : settings.launchAtLogin;
-  const next = { serverUrl, hotkey, launchAtLogin, ...preferences(values), ...agent, ...voice };
+  const next = { serverUrl, hotkey, launchAtLogin, ...preferences(values), ...agent, ...voice, ...usage };
   if (urlChanged) Object.assign(next, { displayName:'', memory:'', instructions:'', selection:false, editSelection:false });
   next.handsFree = keepAccess(settings, next, 'handsFree');
   next.allowDuringGames = process.platform === 'win32' && keepAccess(settings, next, 'allowDuringGames');
   next.editSelection = next.editSelection && next.handsFree;
-  const reconnect = urlChanged || ['voice', 'liveKey', 'liveSelection', 'selection', 'editSelection', 'computer', 'handsFree', 'allowDuringGames', 'instructions', 'displayName', 'memory', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
+  const reconnect = urlChanged || ['planVoice','planComputer','planModel','voice', 'liveKey', 'liveSelection', 'selection', 'editSelection', 'computer', 'handsFree', 'allowDuringGames', 'instructions', 'displayName', 'memory', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
   try {
     saveSettings(settingsFile, next);
   } catch {

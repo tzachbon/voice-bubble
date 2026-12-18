@@ -7,7 +7,7 @@ const { validRequest, endpoint, runAgent, checkGames, complete, desktop } = requ
 function provider(settings, values, storage) {
   const apiBase = values.apiBase ? endpoint(values.apiBase) : '';
   const model = String(values.model || '').trim();
-  if (values.computer && (!apiBase || !model || model.length > 200)) throw Error('Missing endpoint or model');
+  if (values.computer && !values.planComputer && (!apiBase || !model || model.length > 200)) throw Error('Missing endpoint or model');
   let encryptedKey = !values.forget && apiBase === settings.apiBase ? settings.encryptedKey : '';
   if (values.key) {
     if (!apiBase || !storage.isEncryptionAvailable()) throw Error('Encryption unavailable');
@@ -88,7 +88,7 @@ function deviceSession({ settings, current, approve, execute, reports, onProgres
   };
 }
 
-function localAgent(electron, win, settings, current, { reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft } = {}) {
+function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft } = {}) {
   const { app, safeStorage, dialog, desktopCapturer, screen } = electron;
   const guard = settings.allowDuringGames === true ? signal => signal.throwIfAborted() : checkAccess;
   const binary = app.isPackaged
@@ -96,7 +96,7 @@ function localAgent(electron, win, settings, current, { reports, checkAccess = c
     : path.join(__dirname, '../node_modules/agent-desktop/bin', 'agent-desktop-' + process.platform + '-' + process.arch + (process.platform === 'win32' ? '.exe' : ''));
   let display;
   let approvedDraft;
-  const modelFor = req => req.mode === 'view' && settings.visionModel ? settings.visionModel : settings.model;
+  const modelFor = req => settings.planComputer ? settings.planModel : req.mode === 'view' && settings.visionModel ? settings.visionModel : settings.model;
   const confirm = async (message, detail, button, signal, view = false) => {
     if (signal.aborted || !current()) return false;
     // Live sends transcript fragments with no turn-final event. A pause can split
@@ -144,7 +144,7 @@ function localAgent(electron, win, settings, current, { reports, checkAccess = c
       }
       const data = view ? 'one screenshot of ' + (display.label || 'display ' + display.id) : 'open window titles and selected app controls';
       return confirm(view ? 'Share one screenshot?' : 'Let the agent use your apps?',
-        req.task + '\n\nShare ' + data + ' with ' + modelFor(req) + ' at ' + settings.apiBase +
+        req.task + '\n\nShare ' + data + ' with ' + modelFor(req) + ' at ' + (settings.planComputer ? 'OpenAI via ChatGPT' : settings.apiBase) +
         '. A short reply goes to ' + (settings.voice === 'live' ? 'OpenAI' : new URL(settings.serverUrl).origin) + '. Hide the bubble to stop.',
         view ? 'Share once' : 'Start task', signal, view);
     },
@@ -199,10 +199,12 @@ function localAgent(electron, win, settings, current, { reports, checkAccess = c
           return { outcome:'draft retained', reply:'I couldn’t verify insertion in T3. Your draft is in Settings under Memory. You can say “Put the prompt in Notepad”.' };
         }
       }
-      const key = readKey(settings, safeStorage);
+      const key = settings.planComputer ? null : readKey(settings, safeStorage);
       return runAgent(req, {
         signal, progress,
-        ask: messages => complete({ apiBase: settings.apiBase, model: modelFor(req), key }, messages, signal),
+        ask: messages => settings.planComputer
+          ? chatAccount.infer(settings.planModel, require('./chatgpt').planInput({messages},true), signal)
+          : complete({ apiBase: settings.apiBase, model: modelFor(req), key }, messages, signal),
         command: desktop(binary, signal, guard),
         async capture() {
           return 'data:image/jpeg;base64,' + (await screenshot(signal)).toString('base64');

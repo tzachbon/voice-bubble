@@ -6,6 +6,9 @@ const path = require('node:path');
 const DEFAULTS = Object.freeze({
   serverUrl: '',
   voice: 'self',
+  planModel: '',
+  planVoice: false,
+  planComputer: false,
   liveKey: '',
   liveSelection: false,
   hotkey: 'CommandOrControl+Shift+Space',
@@ -41,6 +44,7 @@ function preferences(input) {
 
 function keepAccess(previous, next, key) {
   return next.computer && next[key] === true && previous.serverUrl === next.serverUrl &&
+    !!previous.planComputer === !!next.planComputer && (!next.planComputer || previous.planModel === next.planModel) &&
     previous.apiBase === next.apiBase && previous.model === next.model && previous.visionModel === next.visionModel;
 }
 

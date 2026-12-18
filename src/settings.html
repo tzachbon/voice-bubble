@@ -21,6 +21,7 @@
       <nav hidden aria-label="Settings sections">
         <button type="button" id="generalTab" aria-pressed="true">General</button>
         <button type="button" id="voiceTab" aria-pressed="false">Voice</button>
+        <button type="button" id="reasoningTab" aria-pressed="false">Reasoning</button>
         <button type="button" id="assistantTab" aria-pressed="false">Assistant</button>
         <button type="button" id="memoryTab" aria-pressed="false">Memory</button>
         <button type="button" id="providerTab" aria-pressed="false">Computer</button>
@@ -69,6 +70,30 @@
           <p class="hint">Your key stays encrypted here. OpenAI receives voice, saved preferences, task results and any selections you share.</p>
         </div>
         <p id="voiceNote" class="hint">Both modes load the bubble from your server. Pause or close to end a call. GPT-Live asks before changing apps or saving a report.</p>
+      </section>
+      <section id="reasoning" hidden>
+        <h2>Use your ChatGPT plan</h2>
+        <p class="hint">Choose which requests use your plan or credits. Unchecked options keep your current providers. GPT-Live audio still needs an API key.</p>
+        <div class="accountRow">
+          <button id="signIn" type="button">Continue with ChatGPT</button>
+          <span id="accountName" hidden></span>
+          <button type="button" id="signOut" hidden>Sign out</button>
+          <button type="button" id="manageUsage">Manage usage</button>
+        </div>
+        <p class="hint" role="status" id="accountStatus"></p>
+        <div id="choices" hidden>
+          <label for="planModel">Reasoning model</label>
+          <select id="planModel"></select>
+          <label class="login"><input type="checkbox" id="planVoice"> Self-hosted conversations</label>
+          <p class="hint">Your voice server handles audio and can request replies from ChatGPT while the bubble is open. Text, preferences, shared selections and tool results go to OpenAI.</p>
+          <label class="login"><input type="checkbox" id="planComputer"> Computer and screen tasks</label>
+          <p class="hint">When Computer is enabled, app controls and requested screenshots go to OpenAI. Changing this provider resets hands-free access.</p>
+        </div>
+        <dialog id="welcomePlan">
+          <h2>ChatGPT is connected</h2>
+          <p>Select which requests use your ChatGPT plan, then save. You can manage usage in ChatGPT settings.</p>
+          <button type="button" id="gotIt">Got it</button>
+        </dialog>
       </section>
       <div id="assistant" hidden>
         <label for="displayName">What should I call you?</label>
