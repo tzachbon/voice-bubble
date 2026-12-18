@@ -39,7 +39,15 @@ Upgrades reuse your saved settings. Open **Settings** from the gear on a compati
 
 **Computer** enables an optional local agent, independent of the voice model. Set an OpenAI-compatible base URL such as `http://localhost:11434/v1` or an HTTPS endpoint, an action model and optionally a different vision model. Models must support Chat Completions. The vision model needs image input. The action model must follow JSON instructions. The API key is optional for local providers and protected with Electron safeStorage. Changing the provider clears the previous key. Changing server, agent or instructions ends the current session.
 
-Ask “What’s on my screen?” to share one image of the display containing the bubble. Ask “Type hello in the Slack message box” to use controls in an open app. A native confirmation shows your request and destination. Screenshots go directly to your chosen model. For actions it receives window titles and accessibility information for the selected app. Review each proposed change before allowing it. The voice server receives a short spoken result. Hiding the bubble stops pending work. It cannot undo actions already performed.
+Ask “What’s on my screen?” to share one image of the display containing the bubble. Ask “Type hello in the Slack message box” to use controls in an open app. By default, a confirmation attached to the bubble shows your request and destination. Screenshots go directly to your chosen model. For actions it receives window titles and accessibility information for the selected app. In confirmation mode, review each proposed change before allowing it. The voice server receives a short spoken result. Hiding the bubble stops pending work. It cannot undo actions already performed.
+
+**Hands-free access** in Settings → Computer skips task and action confirmations. Enable it only for a trusted server and model. While the bubble is visible, speech from anyone nearby or requests from that server can trigger screen sharing or app actions. Hide the bubble to stop pending work. Changing the server, model or provider URL resets hands-free access.
+
+## Local diagnostics
+
+On a compatible voice server, say “Capture this, the button disappeared.” The device saves the current spoken request, recent events and one screenshot of the display with the bubble. Screenshots are skipped while gaming or if the display is unavailable. The report and its image stay local. Speech still goes through the configured voice service. For a useful report, describe the issue in the same request.
+
+Select **Open diagnostics** from the tray menu to inspect or delete reports. Routine event logs rotate at 512 KiB with one backup. They include timing, status and failure categories. They exclude speech, images, URLs, credentials and model content. Explicit reports can contain private information on your screen and remain until you remove them.
 
 The included agent-desktop helper operates on accessible controls, in one window per task. It cannot operate every app. Windows pauses desktop operations when it detects a game. On macOS, screen recording and accessibility permissions may be required. Only grant them to apps you trust.
 

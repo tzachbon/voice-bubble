@@ -1,15 +1,20 @@
 'use strict';
 const path = require('node:path');
 const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, screen, session, systemPreferences } = require('electron');
-const { DEFAULTS, preferences, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings } = require('./logic');
+const { DEFAULTS, preferences, keepHandsFree, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings } = require('./logic');
 const { localAgent, provider } = require('./device');
+const { diagnostics } = require('./diagnostics');
 
 const SIZE = 260;
 const MARGIN = 24;
 const HIDE_ACK_TIMEOUT_MS = 800;
 const isMac = process.platform === 'darwin';
 
-const log = (...a) => console.log('[voice-bubble]', ...a);
+let reports;
+const log = event => {
+  reports?.record(event);
+  console.log('[voice-bubble]', event);
+};
 
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
@@ -26,6 +31,7 @@ let askedMic = false;
 let device;
 
 function endDevice() {
+  if (device) reports.record('session ended');
   device?.end();
   device = null;
 }
@@ -90,22 +96,23 @@ function createBubble() {
   bubble.setOpacity(settings.opacity / 100);
   const wc = bubble.webContents;
   wc.on('did-start-navigation', () => endDevice());
+  wc.on('render-process-gone', () => endDevice());
   wc.on('render-process-gone', endDevice);
   // Top-level navigations and redirects must stay on the configured origin.
-  const guard = (e) => { if (e.isMainFrame && !sameOrigin(e.url, origin)) { e.preventDefault(); log('blocked navigation to', e.url); } };
+  const guard = (e) => { if (e.isMainFrame && !sameOrigin(e.url, origin)) { e.preventDefault(); log('blocked navigation to'); } };
   wc.on('will-navigate', guard);
   wc.on('will-redirect', guard);
   // ponytail: all popups denied, even same-origin. Add a same-origin allow when a page needs one.
-  wc.setWindowOpenHandler(({ url }) => { log('blocked window.open', url); return { action: 'deny' }; });
-  wc.on('did-finish-load', () => { log('page loaded', wc.getURL()); if (state === 'shown') wc.send('bubble:show'); });
-  wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => { if (isMainFrame) log('page failed', code, desc, url); });
+  wc.setWindowOpenHandler(() => { log('blocked window.open'); return { action: 'deny' }; });
+  wc.on('did-finish-load', () => { log('page loaded'); if (state === 'shown') wc.send('bubble:show'); });
+  wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => { if (isMainFrame) log('page failed'); });
   bubble.on('close', (e) => { if (!app.isQuitting) { e.preventDefault(); hideBubble(); } });
   loadBubblePage();
 }
 
 function loadBubblePage() {
   const url = bubbleUrl(settings.serverUrl).href;
-  log('loading', url);
+  log('loading');
   bubble.loadURL(url).catch(() => { /* reported by did-fail-load */ });
 }
 
@@ -167,9 +174,16 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
   if (!trustedPage(sender, senderFrame)) return null;
   endDevice();
   const session = localAgent(require('electron'), bubble, settings,
-    () => device === session && trustedPage(sender, senderFrame));
+    () => device === session && trustedPage(sender, senderFrame), { reports });
   device = session;
-  return { token: device.token, instructions: settings.instructions, computer: settings.computer };
+  reports.record('session started');
+  return { token: device.token, instructions: settings.instructions, computer: settings.computer, diagnostics: true };
+});
+ipcMain.on('bubble:metric', (e, token, event, ms) => {
+  if (device && token === device.token && trustedPage(e.sender, e.senderFrame) &&
+      ['reply latency', 'system echo cancellation', 'standard echo cancellation', 'voice error'].includes(event)) {
+    reports.record(event, ms);
+  }
 });
 ipcMain.on('bubble:end', (e, token) => {
   if (trustedPage(e.sender, e.senderFrame) && token === device?.token) endDevice();
@@ -265,7 +279,8 @@ ipcMain.handle('settings:save', async (e, values) => {
   const urlChanged = serverUrl !== settings.serverUrl;
   const launchAtLogin = typeof values.launchAtLogin === 'boolean' ? values.launchAtLogin : settings.launchAtLogin;
   const next = { serverUrl, hotkey, launchAtLogin, ...preferences(values), ...agent };
-  const reconnect = urlChanged || ['computer', 'instructions', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
+  next.handsFree = keepHandsFree(settings, next);
+  const reconnect = urlChanged || ['computer', 'handsFree', 'instructions', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
   try {
     saveSettings(settingsFile, next);
   } catch {
@@ -294,6 +309,7 @@ ipcMain.handle('settings:save', async (e, values) => {
 function buildTrayMenu() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Settings', click: openSettings },
+    { label: 'Open diagnostics', click: () => require('electron').shell.openPath(reports.directory) },
     {
       label: 'Launch at login',
       type: 'checkbox',
@@ -319,6 +335,7 @@ app.on('will-quit', () => globalShortcut.unregisterAll());
 app.whenReady().then(() => {
   if (isMac) app.dock.hide();
   settingsFile = path.join(app.getPath('userData'), 'settings.json');
+  reports = diagnostics(path.join(app.getPath('userData'), 'Diagnostics'), app.getVersion());
   settings = loadSettings(settingsFile);
   setOrigin();
 
@@ -330,9 +347,9 @@ app.whenReady().then(() => {
   if (!origin) return openSettings();
   if (!registerHotkey(settings.hotkey)) {
     startupError = `Could not register the hotkey "${settings.hotkey}". Pick another one.`;
-    log(startupError);
+    log('hotkey failed');
   } else {
-    log('hotkey registered', settings.hotkey);
+    log('hotkey registered');
   }
 
   applyLoginItem();

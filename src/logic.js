@@ -10,6 +10,7 @@ const DEFAULTS = Object.freeze({
   opacity: 100,
   instructions: '',
   computer: false,
+  handsFree: false,
   apiBase: '',
   model: '',
   visionModel: '',
@@ -21,7 +22,13 @@ function preferences(input) {
     opacity: Number.isFinite(input?.opacity) ? Math.min(100, Math.max(35, Math.round(input.opacity))) : 100,
     instructions: typeof input?.instructions === 'string' ? input.instructions.trim().slice(0, 1500) : '',
     computer: input?.computer === true,
+    handsFree: input?.computer === true && input.handsFree === true,
   };
+}
+
+function keepHandsFree(previous, next) {
+  return next.computer && next.handsFree === true && previous.serverUrl === next.serverUrl &&
+    previous.apiBase === next.apiBase && previous.model === next.model && previous.visionModel === next.visionModel;
 }
 
 function parseServerUrl(input) {
@@ -120,4 +127,4 @@ function saveSettings(file, settings) {
   fs.renameSync(tmp, file);
 }
 
-module.exports = { DEFAULTS, preferences, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings };
+module.exports = { DEFAULTS, preferences, keepHandsFree, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings };

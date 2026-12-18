@@ -53,10 +53,19 @@ function desktop(binary, signal) {
   };
 }
 
+// A model selecting a tool is not evidence that the user asked to save private content.
+function reportRequest(text) {
+  const s = text.trim().toLowerCase().replaceAll('’', "'");
+  if (/\b(?:cancel|never mind|stop|no screenshots?|without (?:a )?screenshots?|(?:don't|do not|never|not) (?:save|capture|record|log|take|screenshot))\b|(?:^|\s)(?:אל|בלי)\s/u.test(s)) return false;
+  return /^(?:(?:okay|ok|oh|hey|please|can you|could you|would you|let's|let us)[, ]+)*(?:capture (?:this|it|that|the (?:issue|problem|bug|screen))|(?:save|log|record|create|capture|file) (?:this |that |the |a |an )?(?:bug report|diagnostic report|issue|bug|diagnostics|report))\b/.test(s)
+    || /^(?:בבקשה |בוא |בואי )*(?:תעד|תעדי|שמור|שמרי|צלם|צלמי|תשמור|תשמרי|תצלם|תצלמי) (?:את )?(?:זה|הבעיה|התקלה|דוח|דו״ח)(?:\s|[.,!?]|$)/u.test(s);
+}
+
 function validRequest(r) {
   return !!r && typeof r.id === 'string' && /^[a-f0-9]{32}$/.test(r.id)
-    && ['view', 'act'].includes(r.mode) && typeof r.task === 'string'
+    && ['view', 'act', 'capture'].includes(r.mode) && typeof r.task === 'string'
     && r.task.trim().length > 0 && r.task.length <= 800
+    && (r.mode !== 'capture' || reportRequest(r.task))
     && !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(r.task);
 }
 

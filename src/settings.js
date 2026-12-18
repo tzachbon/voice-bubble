@@ -135,6 +135,7 @@ server.addEventListener('input', () => {
   if (step === 'settings' && (byId('instructions').value || byId('computer').checked)) {
     byId('instructions').value = '';
     byId('computer').checked = false;
+    byId('handsFree').checked = false;
     error.textContent = 'Changing servers clears personal instructions and computer access. Close without saving to undo.';
   }
 });
@@ -164,6 +165,7 @@ form.addEventListener('submit', async (event) => {
       const result = await window.settings.save({
         serverUrl: server.value.trim(), hotkey: chosen, launchAtLogin: byId('login').checked,
         opacity: opacity.valueAsNumber, instructions: byId('instructions').value, computer: byId('computer').checked,
+        handsFree: byId('handsFree').checked,
         apiBase: byId('apiBase').value.trim(), model: byId('model').value.trim(),
         visionModel: byId('visionModel').value.trim(),
         key: byId('key').value.trim(), forget: byId('forget').checked,
@@ -192,6 +194,10 @@ window.settings.get().then((settings) => {
   byId('percent').value = opacity.value + '%';
   byId('instructions').value = settings.instructions;
   byId('computer').checked = settings.computer;
+  byId('handsFree').checked = settings.handsFree === true;
+  for (const name of ['computer', 'model', 'visionModel', 'apiBase']) {
+    byId(name).addEventListener('input', () => { byId('handsFree').checked = false; });
+  }
   byId('apiBase').value = settings.apiBase;
   byId('model').value = settings.model;
   byId('visionModel').value = settings.visionModel;

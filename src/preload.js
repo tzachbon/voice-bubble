@@ -23,4 +23,5 @@ contextBridge.exposeInMainWorld('bubble', {
   beginSession: () => ipcRenderer.invoke('bubble:begin'),
   endSession: (token) => ipcRenderer.send('bubble:end', token),
   request: (token, request) => ipcRenderer.invoke('bubble:task', token, request),
+  metric: (token, event, ms) => ipcRenderer.send('bubble:metric', token, event, ms),
 });
