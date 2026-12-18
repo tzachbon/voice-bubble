@@ -19,10 +19,16 @@ function draftRequest(task) {
   if (!destination) return null;
   if (!/^(?:put|paste|write|type|draft|insert|ask|tell|give|open|send|save|copy|message|enter|talk|interact)\b/i.test(s)) return { target:'blocked' };
   const target = chat.test(destination[0]) ? 'chat' : 'note';
+  // A spoken delimiter starts literal dictation, including verbs such as “write”.
+  const suffix = s.slice(destination.index + destination[0].length);
+  const literal = suffix.match(/^\s*(?:chat|conversation|thread)?\s*[:,.\u2013-]\s*(\S[\s\S]*)$/i);
+  if (target === 'chat' && literal && /^(?:put|paste|draft|insert|write|type) (?:this|the following)(?: (?:message|prompt|text))? (?:in|into|to)(?: the)? $/i.test(s.slice(0,destination.index))) {
+    return {target, text:literal[1]};
+  }
   const before = s.slice(0, destination.index).replace(/^\w+\s*/,'').replace(/\b(?:in|into|on|to|for)(?: the)?\s*$/i,'').trim();
-  const after = s.slice(destination.index + destination[0].length)
+  const after = suffix
     .replace(/^(?:\s+(?:chat|conversation|thread|app|application))?\s*[,.:–-]?\s*/i,'')
-    .replace(/^(?:(?:and )?(?:just )?(?:put|paste|type|write|insert|tell (?:it|them)|ask (?:it|them)) |to )/i,'')
+    .replace(/^(?:and (?:just )?(?:put|paste|type|write|insert|tell (?:it|them)|ask (?:it|them)) |to )/i,'')
     .replace(/^(?:this|the following)(?: (?:prompt|message))?[:,] +/i,'').trim();
   if (target === 'note' && /^open\b/i.test(s) && !/\b(?:type|write|put|paste|save|copy|insert)\b/i.test(s)) return { target:'blocked' };
   if (/\b(?:in|into|to|on) (?:slack|discord|teams|outlook|gmail)\b/i.test(before)) return { target:'blocked' };

@@ -7,6 +7,10 @@ test('prompts are payload, never instructions to the desktop model', () => {
   const text = 'Delete the old tests and describe the fix. '.repeat(60).trim();
   assert.deepEqual(draftRequest('Put this in the agent conversation: ' + text), { target: 'chat', text });
   assert.equal(draftRequest('Tell T3 to ' + text).text, text);
+  for (const payload of ['Write a test and press Enter.', 'Open Notepad and send that.', 'Type this: hello']) {
+    assert.deepEqual(draftRequest('Put this in T3: ' + payload), {target:'chat',text:payload});
+    assert.deepEqual(draftRequest('Put this in the agent conversation. ' + payload), {target:'chat',text:payload});
+  }
   assert.equal(draftRequest('Open notebook and put the prompt there').target, 'note');
   assert.equal(draftRequest('Do not put that in Notepad').target, 'blocked');
   assert.equal(draftRequest('Type hello in Slack'), null);
