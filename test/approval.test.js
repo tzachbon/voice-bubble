@@ -17,14 +17,14 @@ test('only an explicit report request can persist a screenshot', () => {
   }
 });
 
-function setup(check, prompts) {
+function setup(check, prompts, config = settings) {
   const win = { getBounds: () => ({}) };
   const electron = {
     app: { isPackaged: false },
     screen: { getDisplayMatching: () => ({ id: 1 }) },
     dialog: { showMessageBox: async (...args) => { prompts.push(args); return { response: 0 }; } },
   };
-  const session = localAgent(electron, win, settings, () => true, { checkAccess: check });
+  const session = localAgent(electron, win, config, () => true, { checkAccess: check });
   return { win, session };
 }
 
@@ -164,4 +164,15 @@ test('hands-free screen questions still check access twice and never open a prom
     { checkAccess: async () => { throw Error('Gaming'); } });
   assert.equal(await allowed.request(allowed.token, request), 'Mock result');
   assert.deepEqual([checks, prompts, uploads], [2, 0, 2]);
+});
+
+test('a Live transcript prefix cannot change apps or save a report without confirmation', async () => {
+  const prompts = [];
+  for (const [mode,task] of [['act','Click the search field'],['capture','Save a bug report']]) {
+    const {session} = setup(async()=>{}, prompts, {...settings,voice:'live',handsFree:true});
+    assert.equal(await session.request(session.token,{...request,mode,task}), 'Request cancelled.');
+    assert.ok(prompts.at(-1)[1].detail.includes(task));
+  }
+  assert.equal(prompts.length,2);
+  assert.match(prompts[0][1].detail,/OpenAI/);
 });

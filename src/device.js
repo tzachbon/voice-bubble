@@ -97,9 +97,11 @@ function localAgent(electron, win, settings, current, { reports, checkAccess = c
   let display;
   let approvedDraft;
   const modelFor = req => req.mode === 'view' && settings.visionModel ? settings.visionModel : settings.model;
-  const confirm = async (message, detail, button, signal) => {
+  const confirm = async (message, detail, button, signal, view = false) => {
     if (signal.aborted || !current()) return false;
-    if (settings.handsFree === true) return true;
+    // Live sends transcript fragments with no turn-final event. A pause can split
+    // an instruction, so preview the proposed change before acting on a prefix.
+    if (settings.handsFree === true && (settings.voice !== 'live' || view)) return true;
     reports?.record('prompt shown');
     const choice = await dialog.showMessageBox(win, {
       type: 'question', title: 'Voice Bubble', message, detail, signal,
@@ -143,8 +145,8 @@ function localAgent(electron, win, settings, current, { reports, checkAccess = c
       const data = view ? 'one screenshot of ' + (display.label || 'display ' + display.id) : 'open window titles and selected app controls';
       return confirm(view ? 'Share one screenshot?' : 'Let the agent use your apps?',
         req.task + '\n\nShare ' + data + ' with ' + modelFor(req) + ' at ' + settings.apiBase +
-        '. A short reply goes to ' + new URL(settings.serverUrl).origin + '. Hide the bubble to stop.',
-        view ? 'Share once' : 'Start task', signal);
+        '. A short reply goes to ' + (settings.voice === 'live' ? 'OpenAI' : new URL(settings.serverUrl).origin) + '. Hide the bubble to stop.',
+        view ? 'Share once' : 'Start task', signal, view);
     },
     async execute(req, signal, progress) {
       if (req.mode === 'capture') {

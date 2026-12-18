@@ -5,6 +5,9 @@ const path = require('node:path');
 
 const DEFAULTS = Object.freeze({
   serverUrl: '',
+  voice: 'self',
+  liveKey: '',
+  liveSelection: false,
   hotkey: 'CommandOrControl+Shift+Space',
   launchAtLogin: true,
   opacity: 100,

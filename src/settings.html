@@ -20,6 +20,7 @@
       <p id="intro"></p>
       <nav hidden aria-label="Settings sections">
         <button type="button" id="generalTab" aria-pressed="true">General</button>
+        <button type="button" id="voiceTab" aria-pressed="false">Voice</button>
         <button type="button" id="assistantTab" aria-pressed="false">Assistant</button>
         <button type="button" id="memoryTab" aria-pressed="false">Memory</button>
         <button type="button" id="providerTab" aria-pressed="false">Computer</button>
@@ -50,14 +51,33 @@
         <div class="row"><label for="opacity">Bubble opacity</label><output for="opacity" id="percent"></output></div>
         <input type="range" id="opacity" min="35" max="100" value="100">
       </div>
+      <section id="voice" hidden>
+        <fieldset>
+          <legend>Voice provider</legend>
+          <label><input type="radio" name="voice" id="selfVoice" checked>
+            <span>Self-hosted<small>Your server runs speech recognition and playback.</small></span>
+          </label>
+          <label><input type="radio" name="voice" id="liveVoice">
+            <span>GPT-Live 1.2<small>OpenAI audio costs $0.05 per minute, even on mute.</small></span>
+          </label>
+        </fieldset>
+        <div id="liveOptions" hidden>
+          <label for="openAIKey">OpenAI project key</label>
+          <input type="password" id="openAIKey" autocomplete="off" spellcheck="false" placeholder="sk-proj-…">
+          <label class="login" id="removeLive" hidden><input type="checkbox" id="forgetLive"> Remove saved voice key</label>
+          <label class="login"><input type="checkbox" id="liveSelection"> Let OpenAI read selections when sharing is on</label>
+          <p class="hint">Your key stays encrypted here. OpenAI receives voice, saved preferences, task results and any selections you share.</p>
+        </div>
+        <p id="voiceNote" class="hint">Both modes load the bubble from your server. Pause or close to end a call. GPT-Live asks before changing apps or saving a report.</p>
+      </section>
       <div id="assistant" hidden>
         <label for="displayName">What should I call you?</label>
         <input id="displayName" maxlength="60" dir="auto" placeholder="Preferred name" autocomplete="off">
         <label for="instructions">Custom instructions</label>
         <textarea id="instructions" dir="auto" maxlength="1500" placeholder="Keep replies short. Speak Hebrew when I do. Call me Zach."></textarea>
-        <p class="hint" id="sharing">Sent to your voice server with each new conversation. Leave out passwords and private keys.</p>
+        <p class="hint" id="sharing">Shared with your voice provider on each call. Leave out passwords and private keys.</p>
         <label class="login"><input id="selection" type="checkbox"> Include selected text with my next spoken request</label>
-        <p class="hint">Checks locally while the bubble is open. Your next request shares the text and app name with your voice server.</p>
+        <p class="hint">Checks locally while the bubble is open. Your next request shares the text and app name with your voice provider.</p>
         <label class="login"><input id="editSelection" type="checkbox"> Edit selected text by voice</label>
         <p class="hint">Requires hands-free computer access. Try “Rewrite this more clearly.” Keep the selection in place.</p>
       </div>
@@ -76,7 +96,7 @@
       </section>
       <div id="provider" hidden>
         <label class="login"><input id="computer" type="checkbox"> Enable the on-device agent</label>
-        <label class="login"><input id="handsFree" type="checkbox"> Hands-free access without confirmation</label>
+        <label class="login"><input id="handsFree" type="checkbox"> Hands-free access (screen only on GPT-Live)</label>
         <label id="gamesLabel" class="login" hidden><input id="allowDuringGames" type="checkbox"> Allow screen access and app control during games</label>
         <p class="hint">While visible, the bubble can share your screen or app controls with your model and act on speech it hears. Hide it to stop.</p>
         <label for="apiBase">OpenAI-compatible base URL</label>

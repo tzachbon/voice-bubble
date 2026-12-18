@@ -2,15 +2,23 @@
 // The only API exposed to the remote bubble page.
 const { contextBridge, ipcRenderer } = require('electron');
 
+// Only a show from main or a genuine start/resume click can authorize one paid offer.
+let canStartLive = false;
+window.addEventListener('click', event => {
+  if (event.isTrusted && event.target.closest?.('.orb, .pause, .active') &&
+      ['error', 'paused', 'disconnected'].includes(document.querySelector('.bubble')?.dataset.state)) canStartLive = true;
+}, true);
 const showCbs = [];
 const hideCbs = [];
 
 ipcRenderer.on('bubble:show', () => {
+  canStartLive = true;
   for (const cb of showCbs) { try { cb(); } catch (e) { console.error(e); } }
 });
 
 // Main waits for the ack (or a short timeout) before hiding, so the page can release the mic first.
 ipcRenderer.on('bubble:hide', async () => {
+  canStartLive = false;
   await Promise.allSettled(hideCbs.map(async (cb) => cb()));
   ipcRenderer.send('bubble:hidden');
 });
@@ -28,8 +36,16 @@ contextBridge.exposeInMainWorld('bubble', {
   onProgress: cb => ipcRenderer.on('bubble:progress', (_, token, id, phase) => cb(token, id, phase)),
   suggest: (token, text) => ipcRenderer.send('bubble:suggest', token, text),
   onReview: cb => ipcRenderer.on('bubble:review', (_, token, pending = true) => cb(token, pending)),
+  liveAnswer: (token, offer) => {
+    if (!canStartLive) return Promise.resolve(null);
+    canStartLive = false;
+    return ipcRenderer.invoke('bubble:live', token, offer);
+  },
   beginSession: () => ipcRenderer.invoke('bubble:begin'),
-  endSession: (token) => ipcRenderer.send('bubble:end', token),
+  endSession: (token) => {
+    canStartLive = false;
+    ipcRenderer.send('bubble:end', token);
+  },
   request: (token, request) => ipcRenderer.invoke('bubble:task', token, request),
   transcript: (token, role, text) => ipcRenderer.send('bubble:transcript', token, role, text),
   metric: (token, event, ms) => ipcRenderer.send('bubble:metric', token, event, ms),

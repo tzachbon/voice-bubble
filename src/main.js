@@ -2,6 +2,7 @@
 const path = require('node:path');
 const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, screen, session, systemPreferences } = require('electron');
 const { DEFAULTS, preferences, keepAccess, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings } = require('./logic');
+const { voiceSettings, liveAnswer } = require('./live');
 const { localAgent, provider } = require('./device');
 const { checkGames } = require('./agent');
 const { watchSelection, nativeReader } = require('./selection');
@@ -31,6 +32,7 @@ let onboarding = false;
 let state = 'hidden'; // 'hidden' | 'shown' | 'hiding'
 let askedMic = false;
 let device;
+let liveStartAllowed = false;
 const { suggestion } = require('./draft');
 let pendingMemory = '';
 let latestDraft = '';
@@ -51,6 +53,7 @@ function prepareReader() {
 
 function endDevice() {
   if (device) reports.record('session ended');
+  device?.live?.abort();
   device?.selection?.stop();
   device?.end();
   device = null;
@@ -83,6 +86,11 @@ function bubbleSession() {
   });
   ses.setPermissionCheckHandler((_wc, permission, requestingOrigin, details) =>
     allowPermission(permission, requestingOrigin, [details.mediaType], origin));
+  // An older server page may always POST /start. Never let that silently switch a Live call.
+  ses.webRequest.onBeforeRequest((details, done) => {
+    done({cancel: settings.voice === 'live' && details.method === 'POST' &&
+      sameOrigin(details.url, origin) && new URL(details.url).pathname.endsWith('/start')});
+  });
   ses.setDevicePermissionHandler(() => false);
   return ses;
 }
@@ -125,7 +133,7 @@ function createBubble() {
   wc.on('will-redirect', guard);
   // ponytail: all popups denied, even same-origin. Add a same-origin allow when a page needs one.
   wc.setWindowOpenHandler(() => { log('blocked window.open'); return { action: 'deny' }; });
-  wc.on('did-finish-load', () => { log('page loaded'); if (state === 'shown') wc.send('bubble:show'); });
+  wc.on('did-finish-load', () => { log('page loaded'); if (state === 'shown' && (settings.voice !== 'live' || liveStartAllowed)) wc.send('bubble:show'); });
   wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => { if (isMainFrame) log('page failed'); });
   bubble.on('close', (e) => { if (!app.isQuitting) { e.preventDefault(); hideBubble(); } });
   loadBubblePage();
@@ -148,6 +156,7 @@ async function showBubble() {
     await systemPreferences.askForMediaAccess('microphone');
   }
   state = 'shown';
+  liveStartAllowed = true;
   bubble.setAlwaysOnTop(true, 'screen-saver');
   if (settings.selection) bubble.showInactive();
   else {
@@ -163,6 +172,7 @@ async function showBubble() {
 function hideBubble() {
   if (!bubble || state !== 'shown') return Promise.resolve();
   state = 'hiding';
+  liveStartAllowed = false;
   endDevice();
   return new Promise((resolve) => {
     const done = () => {
@@ -207,14 +217,14 @@ ipcMain.handle('bubble:selection', async (e, token, revision, request) => {
   if (!device?.selection || token !== device.token || !trustedPage(e.sender, e.senderFrame)) return null;
   const current = device;
   const started = Date.now();
-  const result = await current.selection.take(revision, settings.editSelection ? request || {} : {});
+  const result = await current.selection.take(revision, settings.voice !== 'live' && settings.editSelection ? request || {} : {});
   reports.record(result ? 'selection read' : 'selection unavailable', Date.now() - started);
   return device === current && trustedPage(e.sender, e.senderFrame) ? result : null;
 });
 ipcMain.handle('bubble:replace', async (e, token, id, text) => {
   const current = device;
   const allowed = () => current?.selection && current === device && current.token === token &&
-    settings.editSelection && settings.handsFree && settings.computer && trustedPage(e.sender, e.senderFrame);
+    settings.voice !== 'live' && settings.editSelection && settings.handsFree && settings.computer && trustedPage(e.sender, e.senderFrame);
   if (!allowed()) return false;
   return current.selection.replace(id, text, settings.allowDuringGames ? null : checkGames);
 });
@@ -243,7 +253,7 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
     });
   session.drafts = drafts;
   device = session;
-  if (settings.selection && ['win32','darwin'].includes(process.platform)) {
+  if (settings.selection && (settings.voice !== 'live' || settings.liveSelection) && ['win32','darwin'].includes(process.platform)) {
     session.selection = watchSelection((info, previous) => {
       if (device === session && trustedPage(sender, senderFrame)) sender.send('bubble:selection-info', session.token, info, previous);
     }, standbyReader);
@@ -252,7 +262,15 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
   reports.record('session started');
   const instructions = [settings.instructions, settings.displayName && 'Preferred name: ' + settings.displayName,
     settings.memory && 'Approved preferences:\n' + settings.memory].filter(Boolean).join('\n');
-  return { token: device.token, transcript: transcript.enabled(), instructions, selection: !!session.selection, editSelection: !!session.selection && settings.editSelection, review: !!pendingMemory, computer: settings.computer, diagnostics: true };
+  return { token: device.token, voice: settings.voice, transcript: transcript.enabled(), instructions, selection: !!session.selection && (settings.voice !== 'live' || settings.liveSelection), editSelection: settings.voice !== 'live' && !!session.selection && settings.editSelection, review: !!pendingMemory, computer: settings.computer, diagnostics: true };
+});
+ipcMain.handle('bubble:live', async (e, token, offer) => {
+  const current = device;
+  const valid = () => current && current === device && token === current.token && trustedPage(e.sender, e.senderFrame);
+  if (!valid()) return null;
+  liveStartAllowed = false;
+  const answer = await liveAnswer(settings, require('electron').safeStorage, current, offer);
+  return valid() ? answer : null;
 });
 ipcMain.on('bubble:transcript', (e, token, role, text) => {
   if (device && token === device.token && trustedPage(e.sender, e.senderFrame) &&
@@ -330,8 +348,8 @@ const fromSettings = (e) => settingsWin && e.sender === settingsWin.webContents
 
 ipcMain.handle('settings:get', (e) => {
   if (!fromSettings(e)) return null;
-  const { encryptedKey, ...publicSettings } = settings;
-  return { ...publicSettings, pendingMemory, latestDraft, hasKey: !!encryptedKey, error: startupError, onboarding, isMac, isWindows: process.platform === 'win32' };
+  const { encryptedKey, liveKey, ...publicSettings } = settings;
+  return { ...publicSettings, hasLiveKey: !!liveKey, pendingMemory, latestDraft, hasKey: !!encryptedKey, error: startupError, onboarding, isMac, isWindows: process.platform === 'win32' };
 });
 ipcMain.on('settings:dismiss', (e, key, text) => {
   if (!fromSettings(e)) return;
@@ -375,6 +393,12 @@ ipcMain.handle('settings:save', async (e, values) => {
   } catch {
     return { ok: false, error: 'Check the Computer tab. Use HTTPS or localhost, a model ID and a valid key.' };
   }
+  let voice;
+  try {
+    voice = voiceSettings(settings, values, require('electron').safeStorage, serverUrl);
+  } catch (err) {
+    return {ok:false, error:err.message};
+  }
   const previous = origin && !startupError ? settings.hotkey : null;
   const restore = () => {
     globalShortcut.unregisterAll();
@@ -386,12 +410,12 @@ ipcMain.handle('settings:save', async (e, values) => {
   }
   const urlChanged = serverUrl !== settings.serverUrl;
   const launchAtLogin = typeof values.launchAtLogin === 'boolean' ? values.launchAtLogin : settings.launchAtLogin;
-  const next = { serverUrl, hotkey, launchAtLogin, ...preferences(values), ...agent };
+  const next = { serverUrl, hotkey, launchAtLogin, ...preferences(values), ...agent, ...voice };
   if (urlChanged) Object.assign(next, { displayName:'', memory:'', instructions:'', selection:false, editSelection:false });
   next.handsFree = keepAccess(settings, next, 'handsFree');
   next.allowDuringGames = process.platform === 'win32' && keepAccess(settings, next, 'allowDuringGames');
   next.editSelection = next.editSelection && next.handsFree;
-  const reconnect = urlChanged || ['selection', 'editSelection', 'computer', 'handsFree', 'allowDuringGames', 'instructions', 'displayName', 'memory', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
+  const reconnect = urlChanged || ['voice', 'liveKey', 'liveSelection', 'selection', 'editSelection', 'computer', 'handsFree', 'allowDuringGames', 'instructions', 'displayName', 'memory', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
   try {
     saveSettings(settingsFile, next);
   } catch {

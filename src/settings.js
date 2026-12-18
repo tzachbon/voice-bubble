@@ -48,10 +48,25 @@ byId('add').onclick = () => {
   byId('suggestion').hidden = true;
   notes.focus();
 };
-const panels = ['general', 'assistant', 'memory', 'provider'];
+let hasLiveKey = false;
+function renderVoice() {
+  byId('liveOptions').hidden = !byId('liveVoice').checked && !hasLiveKey;
+  byId('removeLive').hidden = !hasLiveKey;
+  byId('openAIKey').placeholder = hasLiveKey ? 'Saved on this device · Leave blank to keep' : 'sk-proj-…';
+}
+byId('voice').onchange = event => {
+  if (event.target === byId('liveVoice')) byId('forgetLive').checked = false;
+  if (byId('forgetLive').checked) {
+    byId('selfVoice').checked = true;
+    byId('openAIKey').value = '';
+  }
+  renderVoice();
+};
+const panels = ['general', 'voice', 'assistant', 'memory', 'provider'];
 function choosePanel(name) {
   for (const tab of panels) byId(tab + 'Tab').setAttribute('aria-pressed', String(tab === name));
   for (const id of ['server', 'shortcut', 'appearance']) byId(id).hidden = name !== 'general';
+  byId('voice').hidden = name !== 'voice';
   byId('memory').hidden = name !== 'memory';
   byId('assistant').hidden = name !== 'assistant';
   byId('provider').hidden = name !== 'provider';
@@ -158,6 +173,15 @@ back.addEventListener('click', () => {
 });
 server.addEventListener('input', () => {
   error.textContent = '';
+  if (step === 'settings' && (hasLiveKey || byId('liveVoice').checked)) {
+    byId('selfVoice').checked = true;
+    byId('openAIKey').value = '';
+    byId('forgetLive').checked = false;
+    byId('liveSelection').checked = false;
+    hasLiveKey = false;
+    renderVoice();
+    error.textContent = 'Changing servers removes the saved voice key. Close without saving to undo.';
+  }
   if (step === 'settings' && (byId('selection').checked || byId('notes').value || byId('displayName').value || byId('instructions').value || byId('computer').checked)) {
     byId('notes').value = byId('displayName').value = byId('instructions').value = '';
     byId('selection').checked = false;
@@ -193,6 +217,9 @@ form.addEventListener('submit', async (event) => {
       const chosen = record.hidden ? accelerator.value.trim() : hotkey;
       const result = await window.settings.save({
         serverUrl: server.value.trim(), hotkey: chosen, launchAtLogin: byId('login').checked,
+        liveSelection: byId('liveSelection').checked,
+        voice: byId('liveVoice').checked ? 'live' : 'self',
+        openAIKey: byId('openAIKey').value.trim(), forgetLive: byId('forgetLive').checked,
         selection: byId('selection').checked,
         editSelection: byId('editSelection').checked,
         displayName: byId('displayName').value, memory: byId('notes').value, reviewed,
@@ -225,6 +252,11 @@ window.settings.get().then((settings) => {
   byId('login').checked = settings.launchAtLogin;
   opacity.value = settings.opacity;
   byId('percent').value = opacity.value + '%';
+  byId('liveSelection').checked = settings.liveSelection === true;
+  hasLiveKey = !!settings.hasLiveKey;
+  byId('liveVoice').checked = settings.voice === 'live';
+  byId('selfVoice').checked = !byId('liveVoice').checked;
+  renderVoice();
   byId('selection').checked = settings.selection === true;
   byId('editSelection').checked = settings.editSelection === true;
   byId('displayName').value = settings.displayName;
