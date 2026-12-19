@@ -43,12 +43,17 @@ function inventory(pages) {
 }
 
 function followUp(entries,app,task) {
-  const match=/^(?:(?:can you|please|could you|would you)[ ,]+)*(?:open|show|activate|switch to|go to|bring up) (?:the )?(?:existing )?([a-z0-9]+)(?: tab)?(?: in (?:google )?chrome)?[.?! ]*$/i.exec(task);
+  const [goal,...checks]=task.trim().toLowerCase().replace(/[.?!]+$/,'').split(/\.\s+/);
+  const match=/^(?:(?:can you|please|could you|would you)[ ,]+)*(?:open|show|activate|select|switch to|go to|bring up) (?:the )?(?:existing )?([a-z0-9]+)(?: tab)?(?: in (?:google )?chrome)?(?: by selecting it)?$/.exec(goal);
   if (!match) return;
-  const label=match[1].toLowerCase();
+  const label=match[1];
+  // These are guarantees of the existing-tab operation. Other instructions must stay intact.
+  if (checks.some(s=>s!=='do not create a new tab' && s!=='do not open a new tab' &&
+      s!=='verify that the '+label+' tab is active' && s!=='verify that it is active')) return;
   if (!/^(?:google )?chrome(?:\.exe)?$/i.test(app) && app.toLowerCase()!==label) return;
   const matches=entries.filter(e=>e.label===label);
   if (matches.length>1) throw Error('Ambiguous tab');
+  if (!matches.length && goal.includes('existing ') && goal.includes(' tab')) throw Error('No tabs');
   return matches[0];
 }
 

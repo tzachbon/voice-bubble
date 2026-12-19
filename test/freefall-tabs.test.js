@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const {localAgent}=require('../src/device');
 const {runFreefall}=require('../src/freefall-bridge');
 const {createFreefallExecution}=require('../src/freefall-execution');
-const {siteTab}=require('../src/site-tab');
+const {siteTab,followUp}=require('../src/site-tab');
 
 const request='Can you open Chrome with the Plex tab';
 function fixture(names=['Mail','Plex'],task=request) {
@@ -189,6 +189,30 @@ test('Chrome inventory and a short site follow-up work without a capturable Chro
     assert.deepEqual(f.actions,['select','focus']);
     assert.equal(f.window.title,'Movie night');
   });
+
+const spokenSwitch='Open the existing Plex tab in Google Chrome by selecting it. Do not create a new tab. Verify that the Plex tab is active.';
+test('a delegated single-tab switch keeps the verified identity and skips the planner',
+  {skip:process.platform!=='win32'},async t=>{
+    for (const task of [spokenSwitch,'Switch to the existing Plex tab in Google Chrome.']) {
+      const {session,run,calls,f}=browserFixture();
+      t.after(()=>session.end());
+      await run('view','List tabs in Google Chrome','Google Chrome');
+      const act=await run('act',task,'Google Chrome');
+      assert.equal(act.outcome,'control verified');
+      assert.deepEqual(f.actions,['select','focus']);
+      assert.deepEqual(calls,['list','list','list','list','close']);
+    }
+  });
+
+test('extra instructions and different targets never become a single-site shortcut',()=>{
+  assert.throws(()=>followUp([{label:'other'}],'Chrome',spokenSwitch),/No tabs/);
+  assert.throws(()=>followUp([{label:'plex'},{label:'plex'}],'Chrome',spokenSwitch),/Ambiguous/);
+  for (const task of ['Do not switch to the Plex tab','Is the Plex tab open?',
+    'Open the existing Plex tab. Do not switch.', 'Open Plex and close YouTube',
+    'Open the Plex tab in the background',spokenSwitch.replace('Plex tab is','Mail tab is')]) {
+    assert.equal(followUp([{label:'plex'}],'Chrome',task),undefined,task);
+  }
+});
 
 test('tab inventory covers the full authorized list and refuses ambiguous or replaced follow-ups',
   {skip:process.platform!=='win32'},async t=>{

@@ -157,7 +157,7 @@ function codexAnswer(offer, signal, tools = {}, launch = spawn, executable = cod
           config:{project_doc_max_bytes:0,mcp_servers:Object.fromEntries(servers.map(key=>[key,{enabled:false}]))},
           dynamicTools:modes.length ? [{type:'function',name:'voice_bubble',deferLoading:false,
             description:['context: recall the latest screen answer and task status.',
-              requiresTargetApp ? 'brief or view: inspect a named app, list its open tabs, or inspect the current screen. act: give Freefall the whole goal for the named app. After listing tabs, keep the browser as app for a site follow-up and name the existing tab. Preserve requests to open the app or work in the background.'
+              requiresTargetApp ? 'brief or view: inspect a named app, list its open tabs, or inspect the current screen. act: give Freefall the whole goal for the named app. When the caller asks only to switch to a site from the Chrome tab list, use app "Google Chrome" and the exact task "Switch to the existing <site> tab in Google Chrome." Use the listed site name. Selection and verification are automatic. Preserve any other instructions, including background operation.'
                 : 'view: inspect the screen once. t3_option: exact radio label only, no submit. t3_focus: focus the current composer. t3_draft or notepad: complete unsent text only. act: delegate app interactions including named chat switches and field entry. Never submit a draft.',
               modes.includes('cancel') && 'cancel: stop a queued or active task by its task ID.',
               'capture: explicitly requested diagnostic report. selection: read highlighted text or pass rewrite instruction before replace. replace: proposed text only.'].filter(Boolean).join(' '),
