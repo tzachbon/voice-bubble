@@ -46,7 +46,9 @@ async function askFreefall({ settings, chatAccount, safeStorage, signal, message
       case '9router': {
         const key = readKey(settings, safeStorage);
         if (!key) throw Error('Provider unavailable');
-        answer = await complete({ apiBase: settings.apiBase, model: settings.model, key }, messages, signal);
+        const image = messages.some(m => Array.isArray(m.content) && m.content.some(part => part.type === 'image_url'));
+        const model = (image && settings.visionModel?.trim()) || settings.model;
+        answer = await complete({ apiBase: settings.apiBase, model, key }, messages, signal);
         break;
       }
       default:

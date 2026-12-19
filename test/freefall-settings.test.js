@@ -204,3 +204,20 @@ test('main settings save accepts fresh local and subscription routes without API
   assert.equal(saved.freefallProvider, 'chatgpt');
   assert.equal(saved.planModel, 'plan-model-2');
 });
+
+
+test('9Router sends status images to the configured vision model and actions to the text model', {skip: process.platform !== 'win32'}, async t=>{
+  const models = [];
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    models.push(JSON.parse(options.body).model);
+    return jsonResponse({choices:[{message:{content:'ok'}}]});
+  });
+  const apiBase = 'https://9router.example/v1';
+  const settings = {voice:'codex',computer:true,freefallProvider:'9router',apiBase,model:'text',visionModel:'vision',encryptedKey:'YQ=='};
+  const safeStorage = {decryptString:()=>JSON.stringify({apiBase,key:'synthetic'})};
+  const image = [{role:'user',content:[{type:'image_url',image_url:{url:'data:image/jpeg;base64,YQ=='}}]}];
+  for (const input of [messages,image]) await askFreefall({settings,safeStorage,signal:signal(),messages:input});
+  settings.visionModel = '';
+  await askFreefall({settings,safeStorage,signal:signal(),messages:image});
+  assert.deepEqual(models,['text','vision','text']);
+});

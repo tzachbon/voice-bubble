@@ -85,7 +85,8 @@ function codexAnswer(offer, signal, tools = {}, launch = spawn, executable = cod
     }
     tools.setAppendText?.((text,speak=false)=>{
       if (closed || !ready || signal.aborted || !threadId || !child.stdin.writable || typeof text !== 'string' || !text.trim() ||
-          text.length > 600 || appendIds.size >= 100) return false;
+          // 480 characters of findings can double in size when quoted as JSON.
+          text.length > (speak ? 1024 : 600) || appendIds.size >= 100) return false;
       const id=nextAppendId++;
       appendIds.add(id);
       try {

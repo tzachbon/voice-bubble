@@ -13,7 +13,7 @@ const knownOutcomes = new Set([
 ]);
 const validTargetApp = value => typeof value === 'string' && value.length > 0 && value.length <= 120 &&
   value.trim() === value && !/[\x00-\x1f\x7f]/u.test(value);
-// Only fixed local messages enter the realtime thread. Never interpolate app text.
+// Action outcomes use fixed messages. Only read-only briefs carry screen findings.
 function summarize(outcome) {
   switch (outcome) {
     case 'text verified': return 'I verified the text in the field and left it unsent.';

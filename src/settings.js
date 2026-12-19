@@ -93,7 +93,7 @@ function renderFreefall() {
       ? `ChatGPT (${chatModel}) receives the goal, relevant controls and status screenshots. Findings go to Codex Voice.`
       : 'Connect ChatGPT and choose a model under Reasoning before saving this route.',
     '9router': routeHost !== 'configured endpoint' && apiModel
-      ? `${routeHost} (${apiModel}) receives the goal, relevant controls and status screenshots. Findings go to Codex Voice.`
+      ? `${routeHost} uses ${apiModel} for controls and ${byId('visionModel').value.trim() || apiModel} for status screenshots. Findings go to Codex Voice.`
       : 'Set the 9Router endpoint and model under Reasoning before saving this route.',
   }[select.value] || 'Choose one provider. Failed routes do not switch providers.';
 }

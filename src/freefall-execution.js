@@ -9,7 +9,7 @@ const forbiddenAction = /\b(?:send|submit|publish|post|approve|authori[sz]e|gran
 const words = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const appName = value => String(value || '').normalize('NFKC').trim().replace(/\.exe$/i, '').toLowerCase();
 const editable = item => editorRole.test(item.role) && !item.readonly && !item.disabled && !item.protected;
-const empty = value => ['', '\n', '\r\n'].includes(String(value ?? ''));
+const empty = value => ['', '\n', '\r\n'].includes(value);
 const cleanValue = value => String(value ?? '').replace(/\r?\n$/, '');
 const containsPhrase = (text, phrase) => {
   const task = ' ' + words(text) + ' ';
@@ -55,7 +55,7 @@ function collect(root) {
     role: item.role,
     name: item.rawName,
     group: item.group,
-    value: String(item.rawValue ?? '').slice(0, 2200),
+    value: typeof item.rawValue === 'string' ? item.rawValue.slice(0, 2200) : null,
     actions: item.actions || [],
     readonly: item.readonly === true,
     disabled: stateOf(item, 'disabled'),
@@ -100,7 +100,7 @@ function hasDraftIntent(task) {
   return !!unquotedText(task);
 }
 
-function requestedText(task, fieldName) {
+function requestedText(task) {
   const quoted = quotedValues(task);
   if (quoted.length) {
     const candidates = quoted.filter(match => {
@@ -110,15 +110,16 @@ function requestedText(task, fieldName) {
         /^\s*(?:in|into|at|to)\b/i.test(after);
     }).map(match => match.value);
     if (candidates.length) return candidates.length === 1 && hasDraftIntent(task) ? candidates[0] : '';
-    const literal = unquotedText(String(task).replace(/"[^"\r\n]*"|“[^”\r\n]*”/gu, ' '));
-    return editorMentioned(task, fieldName) ? literal : '';
+    return unquotedText(String(task).replace(/"[^"\r\n]*"|“[^”\r\n]*”/gu, ' '));
   }
-  const literal = unquotedText(task);
-  return editorMentioned(task, fieldName) ? literal : '';
+  return unquotedText(task);
 }
 
 function createFreefallExecution({ app, task, signal, command, checkAccess = async () => {}, current = () => true }) {
   if (!validApp(app) || typeof command !== 'function') throw Error('No such window');
+  // Only match destinations outside the literal draft, including unquoted dictation.
+  const literal = requestedText(task);
+  const destination = literal ? task.replaceAll(literal, ' ') : task;
   let target;
   let openedChat;
   let latest = new Map();
@@ -165,8 +166,8 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
     const isT3 = t3App.test(appName(app));
     const relevant = items.filter(item => {
       if (openedChat) return editable(item) && words(item.name) === words('Message ' + openedChat);
-      const namedEditor = editable(item) && editorMentioned(task, item.name);
-      const namedChat = navigation(item, isT3) && containsPhrase(task, chatName(item, isT3));
+      const namedEditor = editable(item) && editorMentioned(destination, item.name);
+      const namedChat = navigation(item, isT3) && containsPhrase(destination, chatName(item, isT3));
       return namedEditor || namedChat;
     });
     const navFirst = /\b(?:switch|navigate|go to|open)\b/i.test(String(task).replace(/["“][^"”]*["”]/gu, ' '));
@@ -180,8 +181,8 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
       const id = nextId++;
       latest.set(id, item);
       const operation = !editable(item) ? 'press' : hasDraftIntent(task) ? 'type' : 'focus';
-      const literal = operation === 'type' ? requestedText(task, item.name) : '';
-      return { id, operation, literal, role: item.role, name: item.name, value: editable(item) && empty(item.value) ? '' : editable(item) ? '[non-empty]' : '', group: item.group };
+      const draft = operation === 'type' ? literal : '';
+      return { id, operation, literal:draft, role: item.role, name: item.name, value: editable(item) && empty(item.value) ? '' : editable(item) ? '[non-empty]' : '', group: item.group };
     });
     if (!controls.length) throw Error('No controls');
     return { controls };
@@ -205,7 +206,7 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
     const isT3 = t3App.test(appName(app));
     if (!navigation(observed, isT3) || !observed.actions.includes('Click')) throw Error('Unknown control');
     const title = chatName(observed, isT3);
-    if (!containsPhrase(task, title) || forbiddenAction.test(title)) throw Error('Unknown control');
+    if (!containsPhrase(destination, title) || forbiddenAction.test(title)) throw Error('Unknown control');
     const { items, item } = await freshControl(observed);
     unique(items, candidate => navigation(candidate, isT3) && words(chatName(candidate, isT3)) === words(title));
     const open = hasComposer(items, title) || item.selected;
@@ -223,9 +224,9 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
   }
 
   async function executeText(observed, text) {
-    if (typeof text !== 'string' || !text.trim() || text.length > 2000 || requestedText(task, observed.name) !== text ||
+    if (typeof text !== 'string' || !text.trim() || text.length > 2000 || literal !== text ||
         /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(text)) throw Error('Invalid text');
-    if (!editable(observed) || !observed.actions.includes('SetValue') || !editorMentioned(task, observed.name)) throw Error('Field unavailable');
+    if (!editable(observed) || !observed.actions.includes('SetValue') || !editorMentioned(destination, observed.name)) throw Error('Field unavailable');
     const { items, item } = await freshControl(observed);
     unique(items, candidate => editable(candidate) && words(candidate.name) === words(item.name));
     if (!empty(item.value)) throw Error('Field unavailable');
@@ -240,7 +241,7 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
   async function executeFocus(observed) {
     const unquoted = String(task).replace(/"[^"\r\n]*"|“[^”\r\n]*”/gu, ' ');
     if (!/\b(?:focus|put the cursor|place the cursor|move the caret)\b/i.test(unquoted) || hasDraftIntent(task) ||
-        !editable(observed) || !editorMentioned(task, observed.name) || !observed.actions.includes('SetFocus')) throw Error('Unknown control');
+        !editable(observed) || !editorMentioned(destination, observed.name) || !observed.actions.includes('SetFocus')) throw Error('Unknown control');
     const { items, item } = await freshControl(observed);
     unique(items, candidate => editable(candidate) && words(candidate.name) === words(item.name));
     if (!item.focused) await native(['focus', item.ref]);

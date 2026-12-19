@@ -283,14 +283,15 @@ test('spoken update acknowledges immediately and hands the findings back to the 
     assert.equal(queue.calls[0].req.mode,'view');
     assert.equal(queue.calls[0].req.brief,true);
     assert.ok(!voice.sent.some(m=>m.method==='thread/realtime/appendSpeech'));
-    const facts='The Windows build passed. The Mac build is still running.';
+    // A short report can exceed 600 serialized characters after JSON escaping.
+    const facts='The Windows build passed. The Mac build is still running. ' + '"a" '.repeat(100).trim();
     work.resolve({outcome:'task complete',reply:facts});
     await tick(()=>voice.sent.some(m=>m.method==='thread/realtime/appendSpeech'));
     const handoffs=voice.sent.filter(m=>m.method==='thread/realtime/appendSpeech');
     assert.equal(handoffs.length,1);
     assert.equal(handoffs[0].params.threadId,'ours');
-    assert.ok(handoffs[0].params.text.includes(facts));
-    assert.ok((await queue.tools.run('context','')).text.includes(facts));
+    assert.ok(handoffs[0].params.text.includes(JSON.stringify(facts)));
+    assert.match((await queue.tools.run('context','')).text,/Windows build passed/);
   } finally { voice.controller.abort(); }
 });
 

@@ -290,3 +290,23 @@ test('once a chat switch is verified, a compound goal offers only its draft fiel
   assert.equal(f.value, 'hello\n');
   assert.equal(f.sends, 0);
 });
+
+
+test('dictated content cannot nominate a chat or a different field', async () => {
+  for (const task of ['Type "Chief-of-Staff Orchestrator and Private notes" into Control computer',
+    'In Control computer type Chief-of-Staff Orchestrator and Private notes']) {
+    const f = fixture({task, fieldName:'Control computer'});
+    const executor = createFreefallExecution({app:'T3 Code',task,command:f.command});
+    const {controls} = await executor.observe();
+    assert.deepEqual(controls.map(c=>c.name), ['Control computer']);
+  }
+});
+
+test('a missing value never counts as proof an editor is empty', async () => {
+  const task = 'Type "hello" into Control computer';
+  const f = fixture({task,fieldName:'Control computer',fieldValue:null});
+  const executor = createFreefallExecution({app:'T3 Code',task,command:f.command});
+  const {controls} = await executor.observe();
+  await assert.rejects(executor.execute({action:'type',id:controls[0].id,text:'hello'}), /Field unavailable/);
+  assert.ok(!f.native.some(call=>call.args[0]==='set-value'));
+});
