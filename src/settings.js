@@ -20,6 +20,7 @@ const steps = {
 };
 let step;
 let isMac;
+let isWindows;
 let hotkey;
 let recording = false;
 let busy = false;
@@ -63,6 +64,38 @@ function renderVoice() {
   byId('voiceNote').hidden = codex;
   byId('removeLive').hidden = !hasLiveKey;
   byId('openAIKey').placeholder = hasLiveKey ? 'Saved on this device · Leave blank to keep' : 'sk-proj-…';
+  renderFreefall();
+}
+function renderFreefall() {
+  const options = byId('freefallOptions');
+  if (!isWindows) {
+    options.hidden = true;
+    return;
+  }
+  options.hidden = false;
+  const enabled = byId('codexVoice').checked && byId('computer').checked;
+  const select = byId('freefallProvider');
+  select.disabled = !enabled;
+  if (!enabled) {
+    byId('freefallHint').textContent = byId('codexVoice').checked
+      ? 'Enable the on-device agent to use a planner.'
+      : 'Choose Codex Voice and enable the on-device agent to use a planner.';
+    return;
+  }
+  let routeHost = 'configured endpoint';
+  try { routeHost = new URL(byId('apiBase').value.trim()).hostname || routeHost; } catch {}
+  const chatModel = byId('planModel').value;
+  const apiModel = byId('model').value.trim();
+  byId('freefallHint').textContent = {
+    '': 'Off by default. Freefall cannot send or submit. Failed tasks stay with the selected provider.',
+    ollama: 'Qwen (qwen3-vl:4b-instruct) checks app controls and status screenshots locally. Short findings go to Codex Voice.',
+    chatgpt: chatModel
+      ? `ChatGPT (${chatModel}) receives the goal, relevant controls and status screenshots. Findings go to Codex Voice.`
+      : 'Connect ChatGPT and choose a model under Reasoning before saving this route.',
+    '9router': routeHost !== 'configured endpoint' && apiModel
+      ? `${routeHost} (${apiModel}) receives the goal, relevant controls and status screenshots. Findings go to Codex Voice.`
+      : 'Set the 9Router endpoint and model under Reasoning before saving this route.',
+  }[select.value] || 'Choose one provider. Failed routes do not switch providers.';
 }
 byId('voice').onchange = event => {
   if (event.target === byId('liveVoice') || event.target === byId('codexVoice')) byId('forgetLive').checked = false;
@@ -114,7 +147,7 @@ async function showAccount(action) {
   byId('signOut').hidden = byId('accountName').hidden = byId('choices').hidden = !result.connected;
   byId('accountName').textContent = result.email || 'Signed in';
   if (!result.connected) {
-    if (byId('planComputer').checked) resetAccess();
+    if (byId('planComputer').checked || byId('freefallProvider').value === 'chatgpt') resetAccess();
     byId('apiComputer').checked = true;
     byId('planVoice').checked = false;
     byId('planModel').replaceChildren();
@@ -153,7 +186,10 @@ byId('configureModels').onclick = () => {
   choosePanel('reasoning');
   byId(byId('planComputer').checked ? 'chatSource' : 'apiSource').focus();
 };
-byId('planModel').onchange = () => { if (byId('planComputer').checked) resetAccess(); };
+byId('planModel').onchange = () => {
+  if (byId('planComputer').checked || byId('freefallProvider').value === 'chatgpt') resetAccess();
+};
+byId('freefallProvider').onchange = () => { resetAccess(); renderFreefall(); };
 const panels = ['general', 'voice', 'reasoning', 'assistant', 'memory', 'provider'];
 function choosePanel(name) {
   for (const tab of panels) byId(tab + 'Tab').setAttribute('aria-pressed', String(tab === name));
@@ -326,6 +362,7 @@ form.addEventListener('submit', async (event) => {
         handsFree: byId('handsFree').checked,
         routineActions: byId('routineActions').checked,
         allowDuringGames: byId('allowDuringGames').checked,
+        freefallProvider: byId('freefallProvider').value,
         apiBase: byId('apiBase').value.trim(), model: byId('model').value.trim(),
         visionModel: byId('visionModel').value.trim(),
         key: byId('key').value.trim(), forget: byId('forget').checked,
@@ -347,6 +384,7 @@ form.addEventListener('submit', async (event) => {
 
 window.settings.get().then((settings) => {
   isMac = settings.isMac;
+  isWindows = settings.isWindows;
   hotkey = settings.hotkey;
   server.value = settings.serverUrl;
   byId('login').checked = settings.launchAtLogin;
@@ -371,6 +409,7 @@ window.settings.get().then((settings) => {
   personal(settings);
   byId('instructions').value = settings.instructions;
   byId('computer').checked = settings.computer;
+  byId('freefallProvider').value = settings.freefallProvider || '';
   byId('handsFree').checked = settings.handsFree === true;
   byId('routineActions').checked = settings.routineActions === true;
   byId('gamesLabel').hidden = !settings.isWindows;
@@ -389,6 +428,7 @@ window.settings.get().then((settings) => {
     const edit = byId('editSelection');
     edit.disabled = !byId('selection').checked || !byId('computer').checked || !byId('handsFree').checked;
     if (edit.disabled) edit.checked = false;
+    renderFreefall();
   }
   form.addEventListener('input', updateEditing);
   updateEditing();

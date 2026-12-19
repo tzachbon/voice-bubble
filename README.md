@@ -78,6 +78,24 @@ Ask “What’s on my screen?” to share one image of the display containing th
 
 **Hands-free access** in Settings → Computer skips task and action confirmations for self-hosted voice. For live voices it covers screen checks, with the additional Codex option described above. Enable it only for a trusted server and model. While the bubble is visible, speech from anyone nearby or requests from that server can trigger screen sharing or app actions. Hide the bubble to stop pending work. Changing the server, model or provider URL resets hands-free access.
 
+## Freefall for Codex Voice on Windows x64
+
+Voice Bubble includes the [Freefall 0.3.0](https://github.com/walidboulanouar/freefall/tree/v0.3.0) planner and its Python runtime. It runs a hidden worker for each job. You don't need the Freefall desktop app, a separate microphone, or a system Python installation. Installing Voice Bubble leaves existing Freefall installations alone.
+
+Choose **Codex Voice** under **Voice**, enable the on-device agent under **Computer**, then choose a [Freefall planner](docs/freefall-settings.png). The default is off, which keeps the existing desktop tools.
+
+| Provider | What to set up |
+| --- | --- |
+| Local Ollama | Run Ollama locally with `ollama pull qwen3-vl:4b-instruct`. Voice Bubble uses `127.0.0.1:11434`. The model and Ollama are separate downloads. |
+| ChatGPT | Sign in under **Reasoning** and select a model available on your plan. |
+| 9Router | Set your OpenAI-compatible endpoint, model and key under **Reasoning**. Use a model that supports Chat Completions. |
+
+The selected planner receives the task and relevant accessible control names and roles, which can include private text. It receives no screenshots for these actions. Screen questions use your separate vision settings in **Reasoning**. Voice audio still goes to Codex Voice. Switching providers resets hands-free access. Voice Bubble never retries a failed job on a different provider.
+
+Ask “Give me a status update” with the relevant work visible. Codex Voice acknowledges the request and queues a read-only Freefall check. When the job starts, the planner receives one screenshot of the display under the pointer, or the T3 window for a T3-specific question. This requires an image-capable model. The voice model receives a short summary to explain conversationally. The status check cannot click or type. Without hands-free screen access, the app asks before capturing. Ask about the queue itself to check ongoing jobs without a new screenshot.
+
+Try “Switch to the Design chat in T3 Code” and “Type ‘Review this draft’ in the Message Design field in T3 Code.” You can keep speaking, ask for status or cancel work. Desktop jobs run one at a time. Enable hands-free access and the option for field focus, chat switching and drafts to skip prompts for those actions. Freefall can fill a named empty field. It cannot submit messages, run shell commands or click arbitrary screen coordinates. If an app hides its controls or a change can't be verified, check the app before asking again. Cancellation cannot undo an action already applied.
+
 ## Local diagnostics
 
 Choose **Record next call locally (24h)** in the tray to record one call. A red **REC** button on the bar stops recording without ending the call. **Open local recordings** shows the WebM file with your microphone on the left channel and the assistant on the right. Mute silences your channel. Pausing or hiding ends the recording. The recording stops at 30 minutes or 24 MiB. It stays in `Temp/Recordings`, separate from issue reports. The app deletes it after 24 hours, or at the next launch if closed. The recording request expires after 24 hours.
@@ -144,12 +162,14 @@ if (window.bubble) {
 
 ```sh
 npm ci
-npm test       # node --test, pure logic only
+npm test       # node --test
 npm start      # run from source
 npx electron-builder --dir   # local unpacked smoke build
 ```
 
-Releases are built and published only by GitHub Actions: push a `v*` tag and `.github/workflows/release.yml` builds the Windows NSIS installer and the macOS dmgs (arm64 and x64) and attaches them to the GitHub Release. Builds are unsigned (macOS is ad-hoc signed so the microphone entitlement applies).
+For Windows x64 Freefall development, run `pwsh -File scripts/stage-freefall.ps1` once before testing. This verifies the upstream MSI digest and extracts the runtime under `build/freefall` without installing the client. Windows CI checks the packaged worker using a synthetic task. The upstream MIT license ships in `resources/freefall/LICENSE.txt`, with Python and dependency notices in the runtime tree.
+
+Releases are built and published only by GitHub Actions. Push a `v*` tag and `.github/workflows/release.yml` builds the Windows NSIS installer and the macOS dmgs (arm64 and x64) and attaches them to the GitHub Release. Builds are unsigned (macOS is ad-hoc signed so the microphone entitlement applies).
 
 ## License
 

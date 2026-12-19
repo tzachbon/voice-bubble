@@ -4,6 +4,8 @@ const run = require('node:util').promisify(require('node:child_process').execFil
 const { draftRequest, insertDraft, openNote } = require('./draft');
 const { randomUUID } = require('node:crypto');
 const { validRequest, endpoint, runAgent, checkGames, complete, desktop } = require('./agent');
+const { freefallEnabled } = require('./logic');
+const { createFreefallExecution, validApp } = require('./freefall-execution');
 
 function provider(settings, values, storage) {
   const apiBase = values.apiBase ? endpoint(values.apiBase) : '';
@@ -45,6 +47,7 @@ const failures = new Map([
   ['Step limit', ['step limit', 'I reached the step limit and couldn’t verify the result.']],
   ['Invalid answer', ['invalid response', 'The action model returned an unreadable response. Check the model in Reasoning settings.']],
   ['Provider failed', ['provider failed', 'The model provider rejected the request. Check Reasoning settings.']],
+  ['Freefall unavailable', ['provider failed', 'The selected Freefall provider or access is unavailable. Check the app and its settings before trying again.']],
   ['No display', ['display unavailable', 'I couldn’t read this display. Check screen capture permissions.']],
   ['Cancelled', ['cancelled', 'The confirmation was declined or closed.']],
   ['Desktop unavailable', ['helper failed', 'The desktop helper couldn’t complete that step. Check the app and accessibility permissions.']],
@@ -60,8 +63,10 @@ function deviceSession({ settings, current, approve, execute, reports, onProgres
     end: () => close.abort(),
     cancel: () => active?.abort(),
     async request(id, req) {
+      const freefall = freefallEnabled(settings, process.platform) && req?.mode === 'act' && req.delegated === true;
       if (id !== token || !settings.computer || !current() || close.signal.aborted || busy ||
-          !validRequest(req) || seen.has(req.id) || seen.size >= 100) return 'Request unavailable.';
+          !validRequest(req) || (freefall && !validApp(req.app)) ||
+          seen.has(req.id) || seen.size >= 100) return 'Request unavailable.';
       seen.add(req.id);
       busy = true;
       const started = Date.now();
@@ -119,7 +124,7 @@ function asksForT3(task) {
   return /\b(?:at|in|on|see|read|check|describe|summari[sz]e|show me|look into|inspect|view|what['’]s happening with)\s+(?:(?:the|my|this|um|uh|at)\W+){0,6}t[ -]?(?:3|three)\b|^\s*t[ -]?(?:3|three)\b/i.test(task);
 }
 
-function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, t3Window = findT3Window, command } = {}) {
+function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, t3Window = findT3Window, command, freefall: freefallOverrides } = {}) {
   const { app, safeStorage, dialog, desktopCapturer, screen } = electron;
   const guard = settings.allowDuringGames === true ? signal => signal.throwIfAborted() : checkAccess;
   const binary = app.isPackaged
@@ -127,7 +132,14 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
     : path.join(__dirname, '../node_modules/agent-desktop/bin', 'agent-desktop-' + process.platform + '-' + process.arch + (process.platform === 'win32' ? '.exe' : ''));
   let display, targetT3;
   let approvedDraft;
+  let approvedFreefall;
   const routine = settings.voice==='codex' && settings.handsFree===true && settings.routineActions===true;
+  const useFreefall = req => freefallEnabled(settings, process.platform) && req.delegated === true &&
+    (req.mode === 'act' || (req.mode === 'view' && req.brief === true));
+  const freefallConfiguration = () => [settings.voice, settings.computer, settings.freefallProvider,
+    settings.planModel, settings.model, settings.visionModel, settings.apiBase, settings.encryptedKey,
+    settings.handsFree, settings.routineActions, settings.allowDuringGames];
+  const sameFreefallConfiguration = before => freefallConfiguration().every((v,i) => v === before[i]);
   const modelFor = req => settings.planComputer ? settings.planModel : req.mode === 'view' && settings.visionModel ? settings.visionModel : settings.model;
   const confirm = async (message, detail, button, signal, view = false, required = false) => {
     if (signal.aborted || !current()) return false;
@@ -170,6 +182,27 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         return confirm('Save a local issue report?', req.task + '\n\nSave this description, recent events and one screenshot if available in Diagnostics on this device.', 'Save report', signal);
       }
       const delegated = settings.voice === 'codex' && req.mode === 'act' && req.delegated === true;
+      approvedFreefall = null;
+      if (useFreefall(req)) {
+        const dependencies = freefallOverrides || {...require('./freefall-bridge'), ...require('./freefall-provider')};
+        const configuration = freefallConfiguration();
+        let available = false;
+        try {
+          available = await dependencies.canRunFreefall({ settings, chatAccount, safeStorage, signal }) === true;
+        } catch (error) {
+          if (signal.aborted) throw error;
+        }
+        signal.throwIfAborted();
+        if (!available || !current() || !sameFreefallConfiguration(configuration)) throw Error('Freefall unavailable');
+        approvedFreefall = { id: req.id, provider: settings.freefallProvider, configuration, dependencies };
+        if (view) {
+          const route = settings.freefallProvider === '9router' ? settings.apiBase : settings.freefallProvider;
+          return confirm('Check progress with Freefall?', req.task + '\n\nShare one screenshot with ' + route +
+            '. A short summary goes to Codex Voice.', 'Check once', signal, true);
+        }
+        if (routine) return true;
+        return confirm('Let Freefall use this app?', req.app + '\n' + req.task + '\n\nThe selected provider may receive the app’s accessible control names and text.', 'Start task', signal);
+      }
       const plan = req.mode === 'act' && !delegated && draftRequest(req.task);
       approvedDraft = null;
       if (plan) {
@@ -213,6 +246,57 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
           : 'Saved the report in Diagnostics without a screenshot.';
       }
       const plan = approvedDraft;
+      if (useFreefall(req)) {
+        const approved = approvedFreefall;
+        approvedFreefall = null;
+        if (!approved || approved.id !== req.id || approved.provider !== settings.freefallProvider) throw Error('Freefall unavailable');
+        const dependencies = approved.dependencies;
+        const stillAllowed = () => current() && sameFreefallConfiguration(approved.configuration);
+        const ask = async messages => {
+          signal.throwIfAborted();
+          if (!stillAllowed()) throw Error('Freefall unavailable');
+          const answer = await dependencies.askFreefall({settings, chatAccount, safeStorage, signal, messages});
+          signal.throwIfAborted();
+          if (!stillAllowed()) throw Error('Freefall unavailable');
+          return answer;
+        };
+        if (req.mode === 'view') {
+          progress('reading screen');
+          const image = await screenshot(signal);
+          progress('analyzing screen');
+          const result = await dependencies.runFreefall({
+            id:req.id, task:req.task, signal, brief:true,
+            ask:messages => {
+              const user = messages.at(-1);
+              user.content = [{type:'text',text:req.task},
+                {type:'image_url',image_url:{url:'data:image/jpeg;base64,' + image.toString('base64')}}];
+              return ask(messages);
+            },
+          });
+          if (!stillAllowed() || !result?.findings) throw Error('Unverified');
+          return {outcome:'task complete',reply:result.findings};
+        }
+        const control = command || desktop(binary, signal, activeSignal => activeSignal.throwIfAborted());
+        const execution = createFreefallExecution({
+          app: req.app,
+          task: req.task,
+          signal,
+          command: control,
+          checkAccess: guard,
+          current: stillAllowed,
+        });
+        const completed = await dependencies.runFreefall({
+          id: req.id,
+          task: req.task,
+          signal, ask,
+          observe: execution.observe,
+          execute: execution.execute,
+          onProgress: progress,
+        });
+        if (completed?.done !== true || !execution.result) throw Error('Unverified');
+        if (!stillAllowed()) throw Error('Freefall unavailable');
+        return execution.result;
+      }
       const control = command || desktop(binary,signal,guard);
       if (plan?.target === 'focus' || plan?.target === 'option') {
         return typeDraft(null, {

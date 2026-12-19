@@ -16,10 +16,15 @@
     "productName": "Voice Bubble",
     "files": [
       "src/**",
+      "!src/freefall_worker.py",
       "assets/**"
     ],
     "win": {
-      "extraResources": [{ "from": "node_modules/agent-desktop/bin/agent-desktop-win32-${arch}.exe", "to": "agent-desktop.exe" }],
+      "extraResources": [
+        { "from": "node_modules/agent-desktop/bin/agent-desktop-win32-${arch}.exe", "to": "agent-desktop.exe" },
+        { "from": "build/freefall", "to": "freefall" },
+        { "from": "src/freefall_worker.py", "to": "freefall/freefall_worker.py" }
+      ],
       "target": "nsis"
     },
     "nsis": {
