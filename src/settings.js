@@ -132,7 +132,7 @@ async function showAccount(action) {
   if (result.welcome) byId('welcomePlan').showModal();
 }
 function resetAccess() {
-  for (const id of ['handsFree','allowDuringGames','editSelection']) byId(id).checked = false;
+  for (const id of ['handsFree','routineActions','allowDuringGames','editSelection']) byId(id).checked = false;
 }
 byId('signIn').onclick = () => byId('signIn').textContent === 'Cancel sign-in'
   ? window.settings.plan('cancel') : showAccount('login');
@@ -324,6 +324,7 @@ form.addEventListener('submit', async (event) => {
         displayName: byId('displayName').value, memory: byId('notes').value, reviewed,
         opacity: opacity.valueAsNumber, instructions: byId('instructions').value, computer: byId('computer').checked,
         handsFree: byId('handsFree').checked,
+        routineActions: byId('routineActions').checked,
         allowDuringGames: byId('allowDuringGames').checked,
         apiBase: byId('apiBase').value.trim(), model: byId('model').value.trim(),
         visionModel: byId('visionModel').value.trim(),
@@ -371,6 +372,7 @@ window.settings.get().then((settings) => {
   byId('instructions').value = settings.instructions;
   byId('computer').checked = settings.computer;
   byId('handsFree').checked = settings.handsFree === true;
+  byId('routineActions').checked = settings.routineActions === true;
   byId('gamesLabel').hidden = !settings.isWindows;
   byId('allowDuringGames').checked = settings.allowDuringGames === true;
   for (const name of ['computer', 'model', 'visionModel', 'apiBase']) {
@@ -380,6 +382,10 @@ window.settings.get().then((settings) => {
     });
   }
   function updateEditing() {
+    byId('routineLabel').hidden = !byId('codexVoice').checked;
+    const routine = byId('routineActions');
+    routine.disabled = !byId('codexVoice').checked || !byId('computer').checked || !byId('handsFree').checked;
+    if (routine.disabled) routine.checked = false;
     const edit = byId('editSelection');
     edit.disabled = !byId('selection').checked || !byId('computer').checked || !byId('handsFree').checked;
     if (edit.disabled) edit.checked = false;

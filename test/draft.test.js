@@ -81,7 +81,7 @@ test('an unsuccessful T3 draft survives pause and can be saved by an explicit No
   assert.equal(latestDraft,message);
   call.end();
   const resumed = begin();
-  assert.equal((await task(resumed,'Open Notepad','b')).outcome,'cancelled');
+  assert.equal((await task(resumed,'Open Notepad','b')).outcome,'no action');
   assert.equal(saved,'');
   assert.equal((await task(resumed,'Open notebook and just put the prompt there','c')).outcome,'note saved');
   assert.equal(saved,message);

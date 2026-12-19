@@ -117,7 +117,7 @@ function codexAnswer(offer, signal, tools = {}, launch = spawn, executable = cod
           sandbox:'read-only',environments:[],selectedCapabilityRoots:[],
           config:{project_doc_max_bytes:0,mcp_servers:Object.fromEntries(servers.map(key=>[key,{enabled:false}]))},
           dynamicTools:modes.length ? [{type:'function',name:'voice_bubble',deferLoading:false,
-            description:'view: inspect the screen once. context: recall the latest screen answer and task status. t3_option: exact radio label only, no submit. t3_focus: focus the current composer. t3_draft or notepad: complete unsent text only, including the relevant context when asked to compose a report. act: other app interactions. capture: explicitly requested diagnostic report. selection: read highlighted text or pass rewrite instruction before replace. replace: proposed text only.',
+            description:'view: inspect the screen once. context: recall the latest screen answer and task status. t3_option: exact radio label only, no submit. t3_focus: focus the current composer. t3_draft or notepad: complete unsent text only, including the relevant context when asked to compose a report. act: delegate app interactions including named chat switches and field entry. Include the app, control and literal text together in task. Never submit a draft. capture: explicitly requested diagnostic report. selection: read highlighted text or pass rewrite instruction before replace. replace: proposed text only.',
             inputSchema:{type:'object',properties:{mode:{type:'string',enum:modes},task:{type:'string'}},
               required:['mode','task'],additionalProperties:false}}] : [],
           baseInstructions:instructions},4);

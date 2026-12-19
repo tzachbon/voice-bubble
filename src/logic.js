@@ -21,6 +21,7 @@ const DEFAULTS = Object.freeze({
   memory: '',
   computer: false,
   handsFree: false,
+  routineActions: false,
   allowDuringGames: false,
   apiBase: '',
   model: '',
@@ -39,6 +40,7 @@ function preferences(input) {
     computer: input?.computer === true,
     allowDuringGames: input?.computer === true && input.allowDuringGames === true,
     handsFree: input?.computer === true && input.handsFree === true,
+    routineActions: input?.voice === 'codex' && input.computer === true && input.handsFree === true && input.routineActions === true,
   };
 }
 

@@ -25,9 +25,11 @@ function readKey(settings, storage) {
 }
 
 const failures = new Map([
+  ['Field unavailable', ['controls unavailable', 'I need an empty, editable field that supports background typing. I left its contents alone.']],
+  ['Destination unclear', ['no action', 'I couldn’t tell which input you meant. Name the app and field, then tell me what to type.']],
   ['Manual action', ['no action', 'I left that confirmation or submission for you. Nothing was clicked.']],
   ['Foreground required', ['controls unavailable', 'That control requires foreground input. Background controls are still available.']],
-  ['T3 only', ['no action', 'T3 supports named question options, focusing the message box and unsent drafts. No action taken. Other apps are still available.']],
+  ['T3 only', ['no action', 'I couldn’t match that T3 control. Name a visible chat, question option or message box.']],
   ['Option unavailable', ['controls unavailable', 'I could not match one selectable option in T3. Nothing was clicked. Other tasks are still available.']],
   ['Draft unavailable', ['draft retained', 'I couldn’t identify one empty T3 composer. Your draft is in Settings under Memory.']],
   ['Missing draft', ['no action', 'I don’t have a prompt for this call. Say “Put this in T3” followed by your prompt.']],
@@ -44,7 +46,7 @@ const failures = new Map([
   ['Invalid answer', ['invalid response', 'The action model returned an unreadable response. Check the model in Reasoning settings.']],
   ['Provider failed', ['provider failed', 'The model provider rejected the request. Check Reasoning settings.']],
   ['No display', ['display unavailable', 'I couldn’t read this display. Check screen capture permissions.']],
-  ['Cancelled', ['cancelled', 'Action cancelled.']],
+  ['Cancelled', ['cancelled', 'The confirmation was declined or closed.']],
   ['Desktop unavailable', ['helper failed', 'The desktop helper couldn’t complete that step. Check the app and accessibility permissions.']],
 ]);
 
@@ -75,16 +77,19 @@ function deviceSession({ settings, current, approve, execute, reports, onProgres
       };
       active = new AbortController();
       const signal = AbortSignal.any([close.signal, active.signal, AbortSignal.timeout(150000)]);
+      const interrupted = () => finish('cancelled', signal.reason?.name==='TimeoutError'
+        ? 'The computer task timed out. Check the app before trying again.'
+        : 'Task cancelled because the call changed or stopped.');
       try {
-        if (!await approve(req, signal) || !current() || signal.aborted) {
-          return finish('cancelled', 'Request cancelled.');
-        }
+        const allowed = await approve(req, signal);
+        if (signal.aborted || !current()) return interrupted();
+        if (!allowed) return finish('cancelled','The confirmation was declined or closed.');
         const reply = await execute(req, signal, progress);
-        if (!current() || signal.aborted) return finish('cancelled', '');
+        if (!current() || signal.aborted) return interrupted();
         if (typeof reply === 'object') return finish(reply.outcome, reply.reply);
         return finish(req.mode === 'act' ? 'text verified' : 'task complete', reply.slice(0, 600));
       } catch (e) {
-        if (signal.aborted || !current()) return finish('cancelled', 'Computer task stopped.');
+        if (signal.aborted || !current()) return interrupted();
         if (req.mode === 'capture') return finish('task failed', 'I couldn’t save the report. Check your local storage.');
         const failure = failures.get(e.message) || ['task failed', 'I couldn’t complete that task. Check the app, model and desktop permissions.'];
         return finish(...failure);
@@ -114,7 +119,7 @@ function asksForT3(task) {
   return /\b(?:at|in|on|see|read|check|describe|summari[sz]e|show me|look into|inspect|view|what['’]s happening with)\s+(?:(?:the|my|this|um|uh|at)\W+){0,6}t[ -]?(?:3|three)\b|^\s*t[ -]?(?:3|three)\b/i.test(task);
 }
 
-function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, t3Window = findT3Window } = {}) {
+function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, t3Window = findT3Window, command } = {}) {
   const { app, safeStorage, dialog, desktopCapturer, screen } = electron;
   const guard = settings.allowDuringGames === true ? signal => signal.throwIfAborted() : checkAccess;
   const binary = app.isPackaged
@@ -122,6 +127,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
     : path.join(__dirname, '../node_modules/agent-desktop/bin', 'agent-desktop-' + process.platform + '-' + process.arch + (process.platform === 'win32' ? '.exe' : ''));
   let display, targetT3;
   let approvedDraft;
+  const routine = settings.voice==='codex' && settings.handsFree===true && settings.routineActions===true;
   const modelFor = req => settings.planComputer ? settings.planModel : req.mode === 'view' && settings.visionModel ? settings.visionModel : settings.model;
   const confirm = async (message, detail, button, signal, view = false, required = false) => {
     if (signal.aborted || !current()) return false;
@@ -163,12 +169,13 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
       if (req.mode === 'capture') {
         return confirm('Save a local issue report?', req.task + '\n\nSave this description, recent events and one screenshot if available in Diagnostics on this device.', 'Save report', signal);
       }
-      const plan = req.mode === 'act' && draftRequest(req.task);
+      const delegated = settings.voice === 'codex' && req.mode === 'act' && req.delegated === true;
+      const plan = req.mode === 'act' && !delegated && draftRequest(req.task);
       approvedDraft = null;
       if (plan) {
         if (plan.target === 'blocked') {
           if (/\bt[ -]?(3|three)\b/i.test(req.task)) throw Error('T3 only');
-          return false;
+          throw Error('Destination unclear');
         }
         if (['focus','option'].includes(plan.target)) {
           approvedDraft = plan;
@@ -176,9 +183,11 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         }
         const prior = /what I (?:just )?said/i.test(req.task) ? req.previous : drafts.text || req.previous;
         approvedDraft = { target:plan.target, text:plan.text || prior };
+        if (plan.target === 'chat' && routine) return true;
         return confirm(plan.target === 'note' ? 'Save a text file and open Notepad?' : 'Draft in the current T3 chat?',
           approvedDraft.text || 'No draft', 'Continue', signal);
       }
+      if (delegated && routine) return true;
       const data = targetT3 ? 'one screenshot of the T3 Code window'
         : view ? 'one screenshot of ' + (display.label || 'display ' + display.id) : 'open window titles and selected app controls';
       return confirm(view ? 'Share one screenshot?' : 'Let the agent use your apps?',
@@ -204,12 +213,13 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
           : 'Saved the report in Diagnostics without a screenshot.';
       }
       const plan = approvedDraft;
+      const control = command || desktop(binary,signal,guard);
       if (plan?.target === 'focus' || plan?.target === 'option') {
         return typeDraft(null, {
-          command:desktop(binary,signal,guard), signal, progress, focusOnly:!plan.label, option:plan.label,
+          command:control, signal, progress, focusOnly:!plan.label, option:plan.label,
           approve: (target,item) => plan.label
             ? confirm('Select this T3 option?',target.title + '\n' + item.name,'Select',signal,false,true)
-            : confirm('Focus the T3 message box?', target.title + '\n' + item.name, 'Focus', signal),
+            : routine || confirm('Focus the T3 message box?', target.title + '\n' + item.name, 'Focus', signal),
         }).catch(err => {
           if (err.message === 'Draft unavailable') throw Error('No controls');
           throw err;
@@ -230,8 +240,8 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         try {
           progress('drafting in T3');
           return await typeDraft(text, {
-            command:desktop(binary,signal,guard), signal, progress,
-            approve: (target,item) => confirm('Insert draft into T3?', target.title + '\n' + item.name + '\n\n' + text, 'Insert unsent', signal),
+            command:control, signal, progress, backgroundOnly:routine,
+            approve: (target,item) => routine || confirm('Insert draft into T3?', target.title + '\n' + item.name + '\n\n' + text, 'Insert unsent', signal),
           });
         } catch (err) {
           if (err.message === 'Cancelled') throw err;
@@ -241,15 +251,16 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
       }
       const key = settings.planComputer ? null : readKey(settings, safeStorage);
       return runAgent(req, {
+        delegated: settings.voice === 'codex' && req.delegated === true,
         signal, progress,
         ask: messages => settings.planComputer
           ? chatAccount.infer(settings.planModel, require('./chatgpt').planInput({messages},true), signal)
           : complete({ apiBase: settings.apiBase, model: modelFor(req), key }, messages, signal),
-        command: desktop(binary, signal, guard),
+        command: control,
         async capture() {
           return 'data:image/jpeg;base64,' + (await screenshot(signal)).toString('base64');
         },
-        approve: (target, item, action) => confirm('Confirm ' + action.action + ' in ' + target.app_name,
+        approve: (target, item, action) => (routine && action.routine) || confirm('Confirm ' + action.action + ' in ' + target.app_name,
           [target.title, item.role + ' · ' + item.name, action.text || '', 'Requested task: ' + req.task].join('\n'),
           'Allow action', signal, false, action.confirmSend),
       });

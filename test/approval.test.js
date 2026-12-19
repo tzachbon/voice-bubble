@@ -31,7 +31,7 @@ function setup(check, prompts, config = settings) {
 test('approval belongs to the visible bubble and defaults to Cancel', async () => {
   const prompts = [];
   const { win, session } = setup(async () => {}, prompts);
-  assert.equal(await session.request(session.token, request), 'Request cancelled.');
+  assert.equal(await session.request(session.token, request), 'The confirmation was declined or closed.');
   assert.equal(prompts.length, 1);
   const [parent, options] = prompts[0];
   assert.equal(parent, win);
@@ -81,7 +81,7 @@ test('gaming opt-in keeps confirmation for both screen and action requests', asy
   for (const mode of ['view', 'act']) {
     const session = localAgent(electron, { getBounds: () => ({}) }, { ...settings, allowDuringGames: true },
       () => true, { checkAccess: async () => { throw Error('Gaming'); } });
-    assert.equal(await session.request(session.token, { ...request, mode }), 'Request cancelled.');
+    assert.equal(await session.request(session.token, { ...request, mode }), 'The confirmation was declined or closed.');
   }
   assert.equal(prompts.length, 2);
 });
@@ -170,7 +170,7 @@ test('a Live transcript prefix cannot change apps or save a report without confi
   const prompts = [];
   for (const [mode,task] of [['act','Click the search field'],['capture','Save a bug report']]) {
     const {session} = setup(async()=>{}, prompts, {...settings,voice:'live',handsFree:true});
-    assert.equal(await session.request(session.token,{...request,mode,task}), 'Request cancelled.');
+    assert.equal(await session.request(session.token,{...request,mode,task}), 'The confirmation was declined or closed.');
     assert.ok(prompts.at(-1)[1].detail.includes(task));
   }
   assert.equal(prompts.length,2);
@@ -201,7 +201,7 @@ test('Codex hands-free does not silently grant app changes or diagnostic capture
   const {session}=setup(async()=>{},prompts,{...settings,voice:'codex',handsFree:true});
   for(const [mode,task] of [['act','Click the message box'],['capture','Save a report']]) {
     const id=(mode==='act'?'b':'c').repeat(32);
-    assert.equal(await session.request(session.token,{mode,task,id}),'Request cancelled.');
+    assert.equal(await session.request(session.token,{mode,task,id}),'The confirmation was declined or closed.');
   }
   assert.equal(prompts.length,2);
   assert.match(prompts[0][1].detail,/OpenAI/);

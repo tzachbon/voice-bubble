@@ -160,7 +160,8 @@
       </section>
       <div id="provider" hidden>
         <label class="login"><input id="computer" type="checkbox"> Enable the on-device agent</label>
-        <label class="login"><input id="handsFree" type="checkbox"> Hands-free access (screen only on GPT-Live and Codex Voice)</label>
+        <label class="login"><input id="handsFree" type="checkbox"> Hands-free access (screen only by default on live voices)</label>
+        <label class="login" id="routineLabel" hidden><input id="routineActions" type="checkbox"> Focus fields, switch chats and type unsent drafts hands-free</label>
         <label id="gamesLabel" class="login" hidden><input id="allowDuringGames" type="checkbox"> Allow screen access and app control during games</label>
         <p class="hint">While visible, the bubble can share your screen or app controls with your model and act on speech it hears. Hide it to stop.</p>
         <button type="button" id="configureModels">Choose models in Reasoning <span aria-hidden="true">→</span></button>

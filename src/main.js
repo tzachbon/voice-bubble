@@ -424,7 +424,7 @@ ipcMain.handle('settings:plan', async (e,action) => {
     const client = account();
     if (action === 'logout') {
       const next = {...settings,planVoice:false,planComputer:false,planModel:''};
-      if (settings.planComputer) Object.assign(next,{handsFree:false,allowDuringGames:false,editSelection:false});
+      if (settings.planComputer) Object.assign(next,{handsFree:false,routineActions:false,allowDuringGames:false,editSelection:false});
       saveSettings(settingsFile,next);
       settings = next;
       endDevice();
@@ -521,9 +521,11 @@ ipcMain.handle('settings:save', async (e, values) => {
   const next = { serverUrl, hotkey, launchAtLogin, ...preferences(values), ...agent, ...voice, ...usage };
   if (urlChanged) Object.assign(next, { displayName:'', memory:'', instructions:'', selection:false, editSelection:false });
   next.handsFree = keepAccess(settings, next, 'handsFree');
+  next.routineActions = next.handsFree && next.voice === 'codex' && next.routineActions &&
+    (settings.encryptedKey || '') === (next.encryptedKey || '');
   next.allowDuringGames = process.platform === 'win32' && keepAccess(settings, next, 'allowDuringGames');
   next.editSelection = next.editSelection && next.handsFree;
-  const reconnect = urlChanged || ['planVoice','planComputer','planModel','voice', 'liveKey', 'liveSelection', 'selection', 'editSelection', 'computer', 'handsFree', 'allowDuringGames', 'instructions', 'displayName', 'memory', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
+  const reconnect = urlChanged || ['planVoice','planComputer','planModel','voice', 'liveKey', 'liveSelection', 'selection', 'editSelection', 'computer', 'handsFree', 'routineActions', 'allowDuringGames', 'instructions', 'displayName', 'memory', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
   try {
     saveSettings(settingsFile, next);
   } catch {

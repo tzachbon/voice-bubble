@@ -65,7 +65,7 @@ function t3Controls(node, option, found = []) {
   return found;
 }
 
-async function insertDraft(text, { command, signal, progress, approve, focusOnly = false, option }) {
+async function insertDraft(text, { command, signal, progress, approve, focusOnly = false, option, backgroundOnly = false }) {
   progress('finding window');
   const locate = async () => {
     const windows = (await command(['list-windows'])).filter(w => w.visible && w.accessible &&
@@ -134,13 +134,14 @@ async function insertDraft(text, { command, signal, progress, approve, focusOnly
     }
     return {outcome:'control verified', reply:'The T3 message box is focused.'};
   }
-  if (editor.value !== '') throw Error('Draft unavailable');
+  if (editor.value !== '' || (backgroundOnly && !editor.available_actions?.includes('SetValue'))) throw Error('Draft unavailable');
   if (!await approve(target,editor,{action:'type',text})) throw Error('Cancelled');
   const fresh = await inspect();
   if (fresh.name !== editor.name || fresh.role !== editor.role || fresh.value !== '') throw Error('Draft unavailable');
   signal.throwIfAborted();
   progress('entering text');
   const method = fresh.available_actions?.includes('SetValue') ? 'set-value' : 'type';
+  if (backgroundOnly && method !== 'set-value') throw Error('Draft unavailable');
   await command([method,fresh.ref_id,'--stdin'],text);
   progress('checking result');
   for (let i = 0; i < 3; i++) {

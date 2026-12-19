@@ -25,6 +25,8 @@ function codexTools(session, settings, current, progress, confirmEdit) {
     if (muted || !current() || !modes.includes(mode)) return;
     if (mode === 'context') return {ok:true,text:JSON.stringify({active:busy,last,screen})};
     if (busy) return {ok:false,text:'A '+busy+' task is running. This request did not start. Use context for status.'};
+    // Keep general requests intact. Only dedicated draft tools use the draft parser.
+    const delegated = mode === 'act';
     if (mode==='t3_option') {
       if (!task.trim() || task.length>200 || /["“”\r\n]/.test(task)) return {ok:false,text:'I need the exact option name.'};
       task='Select the option "' + task + '" in T3';
@@ -81,7 +83,7 @@ function codexTools(session, settings, current, progress, confirmEdit) {
         outcome = ok ? 'text verified' : 'task failed';
         return {ok,text:ok ? 'Selection replaced.' : 'Selection changed or editing unavailable.'};
       }
-      const result = await session.request(session.token,{id,mode,task,detailed:true});
+      const result = await session.request(session.token,{id,mode,task,detailed:true,delegated});
       if (!valid()) return;
       if (!result?.reply) return {ok:false,text:'This task was not accepted. Check its length and format. Other tools remain available.'};
       outcome = result.outcome;
