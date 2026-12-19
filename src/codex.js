@@ -61,7 +61,7 @@ function codexAnswer(offer, signal, tools = {}, launch = spawn, executable = cod
       const validTask = args?.mode === 'cancel'
         ? typeof args.task === 'string' && /^[a-f0-9]{32}$/i.test(args.task)
         : typeof args?.task === 'string' && args.task.trim() && args.task.length <= 12000;
-      const validApp = args?.mode === 'act' && requiresTargetApp && typeof args.app === 'string' &&
+      const validApp = requiresTargetApp && ['act','view','brief'].includes(args?.mode) && typeof args.app === 'string' &&
         args.app.length > 0 && args.app.length <= 120 && args.app.trim() === args.app && !/[\x00-\x1f\x7f]/u.test(args.app);
       const allowedKeys = validArgs && Object.keys(args).every(key=>key === 'mode' || key === 'task' || key === 'app' && validApp);
       const targetAppPresent = !requiresTargetApp || args?.mode !== 'act' || validApp;
@@ -156,9 +156,9 @@ function codexAnswer(offer, signal, tools = {}, launch = spawn, executable = cod
           sandbox:'read-only',environments:[],selectedCapabilityRoots:[],
           config:{project_doc_max_bytes:0,mcp_servers:Object.fromEntries(servers.map(key=>[key,{enabled:false}]))},
           dynamicTools:modes.length ? [{type:'function',name:'voice_bubble',deferLoading:false,
-            description:['view: inspect the screen once. context: recall the latest screen answer and task status.',
-              requiresTargetApp ? 'brief: ask Freefall for a fresh read-only status update from the screen, using relevant conversation context in task. It returns asynchronously. act: delegate one desktop goal. Give the exact target app in app. For typing, task must say Type "literal words" into [field] in [app]. Never submit a draft or speak task IDs.'
-                : 't3_option: exact radio label only, no submit. t3_focus: focus the current composer. t3_draft or notepad: complete unsent text only. act: delegate app interactions including named chat switches and field entry. Never submit a draft.',
+            description:['context: recall the latest screen answer and task status.',
+              requiresTargetApp ? 'brief or view: ask Freefall to inspect the named app (set app) or the current screen (omit app) in the background. act: change a control, switch chats or draft text in app.'
+                : 'view: inspect the screen once. t3_option: exact radio label only, no submit. t3_focus: focus the current composer. t3_draft or notepad: complete unsent text only. act: delegate app interactions including named chat switches and field entry. Never submit a draft.',
               modes.includes('cancel') && 'cancel: stop a queued or active task by its task ID.',
               'capture: explicitly requested diagnostic report. selection: read highlighted text or pass rewrite instruction before replace. replace: proposed text only.'].filter(Boolean).join(' '),
             inputSchema}] : [],

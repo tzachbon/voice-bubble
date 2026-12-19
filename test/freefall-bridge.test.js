@@ -136,7 +136,7 @@ test('a status update runs a real read-only Brain with one capture and no comman
     return [{display_id:'123',thumbnail:{isEmpty:()=>false,toJPEG:()=>Buffer.from('synthetic image')}}];
   }};
   const task='Give me a status update on the release';
-  const facts='Windows passed. Mac is waiting for signing.';
+  const facts='“Windows” passed. Mac isn’t signed yet. The message says “press #1”.';
   t.mock.method(global,'fetch',async(url,options)=>{
     calls++;
     assert.equal(url,'http://127.0.0.1:11434/v1/chat/completions');

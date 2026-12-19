@@ -5,7 +5,7 @@ const { draftRequest, insertDraft, openNote } = require('./draft');
 const { randomUUID } = require('node:crypto');
 const { validRequest, endpoint, runAgent, checkGames, complete, desktop } = require('./agent');
 const { freefallEnabled } = require('./logic');
-const { createFreefallExecution, validApp } = require('./freefall-execution');
+const { createFreefallExecution, validApp, appMatches } = require('./freefall-execution');
 
 function provider(settings, values, storage) {
   const apiBase = values.apiBase ? endpoint(values.apiBase) : '';
@@ -106,31 +106,36 @@ function deviceSession({ settings, current, approve, execute, reports, onProgres
   };
 }
 
-// Match the native application, not a browser tab with “T3” in its title.
-async function findT3Window(signal) {
+// Identify the native process, not a browser tab with the app in its title.
+async function findAppWindow(signal, name) {
   const mac = process.platform === 'darwin';
   if (!mac && process.platform !== 'win32') return null;
+  const t3 = appMatches(name,'T3');
+  if (mac && !t3) return null;
   const exe = mac ? '/usr/bin/osascript' : path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe');
   const args = mac ? ['-l','JavaScript','-e',
     "ObjC.import('CoreGraphics'); ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(17,0)).filter(w=>w.kCGWindowLayer===0 && /^T3([ -]?Code)?( \\(Nightly\\))?$/i.test(w.kCGWindowOwnerName)).map(w=>w.kCGWindowNumber).join(',')"]
     : ['-NoProfile','-NonInteractive','-Command',
-      "Get-Process -Name 'T3*' | Where-Object { $_.ProcessName -match '^T3([ -]?Code)?( \\(Nightly\\))?$' -and $_.MainWindowHandle -ne 0 } | ForEach-Object { $_.MainWindowHandle.ToInt64() }"];
-  const result = await run(exe,args,{windowsHide:true,signal,timeout:3000}).catch(()=>null);
+      (t3 ? "Get-Process -Name 'T3*' | Where-Object { $_.ProcessName -match '^T3([ -]?Code)?( \\(Nightly\\))?$' }"
+          : "Get-Process | Where-Object { $_.ProcessName -eq $env:VB_TARGET_APP }") +
+      " | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { '{0}:{1}:{2}' -f $_.MainWindowHandle.ToInt64(),$_.Id,$_.StartTime.Ticks }"];
+  const env = {...process.env, VB_TARGET_APP:name.replace(/\.exe$/i,'')};
+  const result = await run(exe,args,{windowsHide:true,signal,timeout:3000,env}).catch(()=>null);
   const id = result?.stdout.trim();
-  return /^[1-9]\d*$/.test(id) ? id : null;
+  return (mac ? /^[1-9]\d*$/ : /^[1-9]\d*:\d+:\d+$/).test(id) ? id : null;
 }
 
 function asksForT3(task) {
-  return /\b(?:at|in|on|see|read|check|describe|summari[sz]e|show me|look into|inspect|view|what['’]s happening with)\s+(?:(?:the|my|this|um|uh|at)\W+){0,6}t[ -]?(?:3|three)\b|^\s*t[ -]?(?:3|three)\b/i.test(task);
+  return /\b(?:open|locate|at|in|on|see|read|check|describe|summari[sz]e|show me|look into|inspect|view|what['’]s happening with)\s+(?:(?:the|my|this|um|uh|at)\W+){0,6}t[ -]?(?:3|three)\b|^\s*t[ -]?(?:3|three)\b/i.test(task);
 }
 
-function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, t3Window = findT3Window, command, freefall: freefallOverrides } = {}) {
+function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, appWindow = findAppWindow, command, freefall: freefallOverrides } = {}) {
   const { app, safeStorage, dialog, desktopCapturer, screen } = electron;
   const guard = settings.allowDuringGames === true ? signal => signal.throwIfAborted() : checkAccess;
   const binary = app.isPackaged
     ? path.join(process.resourcesPath, process.platform === 'win32' ? 'agent-desktop.exe' : 'agent-desktop')
     : path.join(__dirname, '../node_modules/agent-desktop/bin', 'agent-desktop-' + process.platform + '-' + process.arch + (process.platform === 'win32' ? '.exe' : ''));
-  let display, targetT3;
+  let display, targetApp;
   let approvedDraft;
   let approvedFreefall;
   const routine = settings.voice==='codex' && settings.handsFree===true && settings.routineActions===true;
@@ -153,18 +158,18 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
     });
     return choice.response === 1 && !signal.aborted && current();
   };
-  async function screenshot(signal) {
+  async function screenshot(signal, name = targetApp, selectedDisplay = display) {
     await guard(signal);
     signal.throwIfAborted();
     if (!current()) throw Error('Session ended');
-    const hwnd = targetT3 && await t3Window(signal);
-    if (targetT3 && !hwnd) throw Error('No such window');
+    const identity = name && await appWindow(signal,name);
+    if (name && !identity) throw Error('No such window');
     signal.throwIfAborted();
-    const screens = await desktopCapturer.getSources({ types: [targetT3 ? 'window' : 'screen'], thumbnailSize: { width: 1600, height: 1000 } });
+    const screens = await desktopCapturer.getSources({ types: [name ? 'window' : 'screen'], thumbnailSize: { width: 1600, height: 1000 } });
     signal.throwIfAborted();
-    const source = targetT3 ? screens.find(s => s.id.startsWith('window:' + hwnd + ':'))
-      : screens.find(s => s.display_id === String(display.id));
-    if (targetT3 && (!source || source.thumbnail.isEmpty() || await t3Window(signal) !== hwnd)) throw Error('No such window');
+    const source = name ? screens.find(s => s.id.startsWith('window:' + identity.split(':')[0] + ':'))
+      : screens.find(s => s.display_id === String(selectedDisplay.id));
+    if (name && (!source || source.thumbnail.isEmpty() || await appWindow(signal,name) !== identity)) throw Error('No such window');
     signal.throwIfAborted();
     if (!current() || !source || source.thumbnail.isEmpty()) throw Error('No display');
     return source.thumbnail.toJPEG(83);
@@ -175,7 +180,11 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
       if (req.mode !== 'capture') await guard(signal);
       if (signal.aborted || !current()) return false;
       const view = req.mode === 'view';
-      targetT3 = view && asksForT3(req.task);
+      targetApp = view && asksForT3(req.task) ? 'T3 Code' : null;
+      if (view && useFreefall(req) && req.app !== undefined) {
+        if (!validApp(req.app) || (targetApp && !appMatches(req.app,targetApp))) throw Error('No such window');
+        targetApp = req.app;
+      }
       display = view && screen.getDisplayNearestPoint
         ? screen.getDisplayNearestPoint(screen.getCursorScreenPoint()) : screen.getDisplayMatching(win.getBounds());
       if (req.mode === 'capture') {
@@ -197,7 +206,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         approvedFreefall = { id: req.id, provider: settings.freefallProvider, configuration, dependencies };
         if (view) {
           const route = settings.freefallProvider === '9router' ? settings.apiBase : settings.freefallProvider;
-          return confirm('Check progress with Freefall?', req.task + '\n\nShare one screenshot with ' + route +
+          return confirm('Check progress with Freefall?', req.task + '\n\nShare one screenshot of ' + (targetApp || 'the current display') + ' with ' + route +
             '. A short summary goes to Codex Voice.', 'Check once', signal, true);
         }
         if (routine) return true;
@@ -221,7 +230,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
           approvedDraft.text || 'No draft', 'Continue', signal);
       }
       if (delegated && routine) return true;
-      const data = targetT3 ? 'one screenshot of the T3 Code window'
+      const data = targetApp ? 'one screenshot of the T3 Code window'
         : view ? 'one screenshot of ' + (display.label || 'display ' + display.id) : 'open window titles and selected app controls';
       return confirm(view ? 'Share one screenshot?' : 'Let the agent use your apps?',
         req.task + '\n\nShare ' + data + ' with ' + modelFor(req) + ' at ' + (settings.planComputer ? 'OpenAI via ChatGPT' : settings.apiBase) +
@@ -262,17 +271,19 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         };
         if (req.mode === 'view') {
           progress('reading screen');
-          const image = await screenshot(signal);
-          progress('analyzing screen');
-          const result = await dependencies.runFreefall({
+          // Start the worker while capturing. Only a verified image reaches the model.
+          const capture = screenshot(signal);
+          const [,result] = await Promise.all([capture, dependencies.runFreefall({
             id:req.id, task:req.task, signal, brief:true,
-            ask:messages => {
+            ask:async messages => {
+              const image = await capture;
+              progress('analyzing screen');
               const user = messages.at(-1);
               user.content = [{type:'text',text:req.task},
                 {type:'image_url',image_url:{url:'data:image/jpeg;base64,' + image.toString('base64')}}];
               return ask(messages);
             },
-          });
+          })]);
           if (!stillAllowed() || !result?.findings) throw Error('Unverified');
           return {outcome:'task complete',reply:result.findings};
         }

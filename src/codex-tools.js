@@ -3,6 +3,7 @@ const {randomUUID} = require('node:crypto');
 const {editIntent} = require('./selection');
 const {checkGames} = require('./agent');
 const {asksForT3} = require('./device');
+const {validApp,appMatches} = require('./freefall-execution');
 const {freefallEnabled} = require('./logic');
 
 const verifiedOutcomes = new Set(['task complete','text verified','control verified','note saved']);
@@ -11,15 +12,22 @@ const knownOutcomes = new Set([
   'gaming pause','helper failed','no action','controls unavailable','invalid text','window unavailable',
   'window changed','step limit','invalid response','provider failed','display unavailable',
 ]);
-const validTargetApp = value => typeof value === 'string' && value.length > 0 && value.length <= 120 &&
-  value.trim() === value && !/[\x00-\x1f\x7f]/u.test(value);
+function inspectionGoal(task, app) {
+  if (!validApp(app) || /\b(?:type|draft|write|insert|enter|click|focus|switch|send|submit|select|paste)\b/i.test(task)) return false;
+  const goal = task.replace(/^(?:(?:please|can you|could you|would you)[, ]+)*/i, '');
+  const open = /^open (?:or locate )?(?:(?:the|my) )?(.+?)(?: app)?(?: if needed)?(?:, | and | then )(?:then )?(.+)$/i.exec(goal);
+  if (open && !appMatches(open[1],app)) return false;
+  if (asksForT3(task) && !appMatches(app,'T3')) return false;
+  return /^(?:take a look|look at|look inside|inspect|read|summari[sz]e|describe|tell me what)\b/i.test(open?.[2] || goal);
+}
 // Action outcomes use fixed messages. Only read-only briefs carry screen findings.
 function summarize(outcome) {
   switch (outcome) {
     case 'text verified': return 'I verified the text in the field and left it unsent.';
     case 'control verified': return 'I verified the requested control change.';
     case 'window unavailable': return 'I couldn’t find one accessible window for the requested app.';
-    case 'controls unavailable': return 'I couldn’t identify an accessible control for that request.';
+    case 'controls unavailable': return 'I couldn’t match a control for this action. I can still inspect the window.';
+    case 'display unavailable': return 'I couldn’t capture the requested screen.';
     case 'provider failed': return 'The Freefall model was unavailable. Check the selected provider in Settings.';
     case 'gaming pause': return 'Computer access is paused during games in Settings.';
     case 'invalid text': return 'I couldn’t match the requested text to the field.';
@@ -141,7 +149,7 @@ function codexTools(session, settings, current, progress, confirmEdit) {
       let outcome = 'unverified', findings;
       try {
         const result = await session.request(session.token,{
-          id:job.id,mode:job.mode,task:job.task,delegated:true,detailed:true,...(job.brief ? {brief:true} : {app:job.app}),
+          id:job.id,mode:job.mode,task:job.task,delegated:true,detailed:true,app:job.app,...(job.brief && {brief:true}),
         });
         if (valid(job) && result?.reply && typeof result.outcome === 'string' && knownOutcomes.has(result.outcome))
           outcome = result.outcome;
@@ -159,7 +167,8 @@ function codexTools(session, settings, current, progress, confirmEdit) {
     if (busy) return {ok:false,text:'Another task is running. This request did not start. Use context for status.'};
     if (!task.trim() || task.length > 12000 || /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(task))
       return {ok:false,text:'This task was not accepted. Check its length and format. Other tools remain available.'};
-    if (!brief && !validTargetApp(app)) return {ok:false,text:'Name the target app explicitly. No action taken.'};
+    if ((!brief || app !== undefined) && (!validApp(app) || app.trim() !== app))
+      return {ok:false,text:'Name the target app explicitly. No action taken.'};
     if (activeJob && queue.length >= 8) return {ok:false,text:'The task queue is full. No action taken.'};
     const id = randomUUID().replaceAll('-','');
     const job = {id,mode:brief?'view':'act',brief,task,app,status:'queued',controller:new AbortController()};
@@ -174,13 +183,12 @@ function codexTools(session, settings, current, progress, confirmEdit) {
 
   async function run(mode,task,app) {
     if (muted || !current() || !modes.includes(mode)) return;
-    if (mode === 'brief') {
+    // A request to inspect an open window needs no chat selection or focus.
+    if (freefall && (mode === 'brief' || mode === 'view' || (mode === 'act' && inspectionGoal(task,app)))) {
       if (task.length > 800) return {ok:false,text:'Give me a shorter status question.'};
       screen = null;
-      return enqueue(task,undefined,true);
+      return enqueue(task,app,true);
     }
-    if (freefall && mode === 'view' && !settings.planComputer && !(settings.apiBase && (settings.visionModel || settings.model)))
-      return {ok:false,text:'Screen questions need a vision model. Choose one in Settings under Reasoning.'};
     if (mode === 'context') {
       if (!freefall) return {ok:true,text:JSON.stringify({active:busy,last,screen})};
       return {ok:true,text:JSON.stringify({

@@ -213,9 +213,9 @@ function codexFixture(tools) {
   return {answer,controller,sent,emit,reply,begin};
 }
 
-test('Codex app-server exposes the required target app and accepts it only on act',async()=>{
+test('Codex requires app for actions, accepts it for inspection, and rejects it on unrelated tools',async()=>{
   const calls=[];
-  const f=codexFixture({modes:['act','context','cancel'],requiresTargetApp:true,run:async(...args)=>{
+  const f=codexFixture({modes:['act','view','brief','context','cancel'],requiresTargetApp:true,run:async(...args)=>{
     calls.push(args);
     return {ok:true,text:'queued'};
   }});
@@ -226,10 +226,14 @@ test('Codex app-server exposes the required target app and accepts it only on ac
   assert.ok(schema.if && schema.then.required.includes('app'));
   const invoke=(id,arguments_)=>f.emit({id,method:'item/tool/call',params:{threadId:'ours',tool:'voice_bubble',callId:String(id),arguments:arguments_}});
   invoke(20,{mode:'act',task:'Open the chat'});
-  invoke(21,{mode:'view',task:'Look at the screen',app:'T3 Code'});
+  invoke(21,{mode:'view',task:'Open or locate T3 and inspect what the user has inside.',app:'T3'});
   invoke(22,{mode:'act',task:'Open the chat',app:'T3 Code'});
+  invoke(23,{mode:'context',task:'Last job',app:'T3'});
+  invoke(24,{mode:'brief',task:'Check progress',app:'T3 Code'});
+  invoke(25,{mode:'view',task:'Inspect it',app:'   '});
   await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual(calls,[['act','Open the chat','T3 Code']]);
+  assert.deepEqual(calls,[['view','Open or locate T3 and inspect what the user has inside.','T3'],
+    ['act','Open the chat','T3 Code'],['brief','Check progress','T3 Code']]);
   f.controller.abort();
 });
 
@@ -260,9 +264,8 @@ test('Freefall tells the caller why a job failed without sending private reply t
   assert.match(summaries[0],/window/i);
   assert.doesNotMatch(summaries[0],/private/);
   const view=await f.tools.run('view','What is on my screen?');
-  assert.equal(view.ok,false);
-  assert.match(view.text,/Reasoning/);
-  assert.equal(f.calls.length,1);
+  assert.ok(view.ok);
+  assert.equal(f.calls[1].req.brief,true);
 });
 
 test('spoken update acknowledges immediately and hands the findings back to the voice model',windowsFreefall,async()=>{
@@ -301,13 +304,80 @@ test('spoken update acknowledges immediately and hands the findings back to the 
   } finally { voice.controller.abort(); }
 });
 
-test('context includes a nonqueued screen check without inventing a job ID',windowsFreefall,async()=>{
+test('screen questions use the selected Freefall queue and can be tracked while speaking',windowsFreefall,async()=>{
   const work=pending();
   const f=queueFixture({settings:{...freefallSettings,planComputer:true},request:()=>work.promise});
-  const view=f.tools.run('view','Read the screen');
-  assert.equal(JSON.parse((await f.tools.run('context','')).text).active,'view');
+  const view=await accept(f.tools.run('view','Read the screen'));
+  const job=JSON.parse((await f.tools.run('context','')).text).active;
+  assert.equal(job.mode,'view');
+  assert.equal(job.id,taskId(view.text));
+  assert.equal(f.calls[0].req.brief,true);
   work.resolve({outcome:'task complete',reply:'ok'});
-  await view;
+  await tick(()=>f.events.some(e=>e[2]==='task complete'));
+});
+
+test('open and inspect reaches the native T3 window and the voice handoff without using controls',windowsFreefall,async t=>{
+  const {localAgent}=require('../src/device');
+  const settings={...freefallSettings,handsFree:true,routineActions:true,allowDuringGames:true};
+  const task='Can you open T3 and take a look at what I have there inside?';
+  const steps=[],work=pending();
+  const source=id=>({id,thumbnail:{isEmpty:()=>false,toJPEG:()=>Buffer.from(id)}});
+  const agent=localAgent({app:{isPackaged:false},screen:{getDisplayMatching:()=>({id:1})},
+    desktopCapturer:{getSources:async({types})=>{
+      steps.push(...types);
+      return [source('window:89:0'),source('window:42:0')];
+    }}},{getBounds:()=>({})},settings,()=>true,{
+      appWindow:async()=>'42',command:async()=>{steps.push('control');throw Error('No controls');},
+      onProgress:(_,id,phase)=>steps.push(phase),
+    });
+  t.mock.method(global,'fetch',async(_,options)=>{
+    const parts=JSON.parse(options.body).messages.at(-1).content;
+    assert.equal(parts[0].text,task);
+    assert.equal(Buffer.from(parts[1].image_url.url.split(',')[1],'base64').toString(),'window:42:0');
+    steps.push('model');
+    return {ok:true,json:async()=>({choices:[{message:{content:await work.promise}}]})};
+  });
+  const tools=codexTools(agent,settings,()=>true,(_,mode,outcome)=>steps.push(outcome||mode));
+  const voice=codexFixture(tools);
+  t.after(()=>voice.controller.abort());
+  voice.begin();
+  await voice.answer;
+  voice.emit({id:93,method:'item/tool/call',params:{threadId:'ours',tool:'voice_bubble',callId:'look',
+    arguments:{mode:'act',task,app:'T3 Code'}}});
+  await tick(()=>voice.sent.some(m=>m.id===93));
+  assert.ok(voice.sent.find(m=>m.id===93).result.success);
+  assert.equal(steps[0],'view');
+  assert.equal(JSON.parse((await tools.run('context','')).text).active.mode,'view');
+  work.resolve('The build is waiting for review.');
+  for(let i=0;i<250&&!steps.includes('task complete');i++) await new Promise(resolve=>setTimeout(resolve,20));
+  assert.deepEqual(steps,['view','reading screen','window','analyzing screen','model','task complete']);
+  const reports=voice.sent.filter(m=>m.method==='thread/realtime/appendSpeech');
+  assert.equal(reports.length,1);
+  assert.match(reports[0].params.text,/waiting for review/);
+  assert.match((await tools.run('context','')).text,/waiting for review/);
+});
+
+test('inspection routing cannot turn dictation, navigation or a mismatched app into a capture',windowsFreefall,async()=>{
+  const f=queueFixture({settings:freefallSettings});
+  for(const [task,app] of [['Type "open T3 and take a look inside" into Message','T3'],
+    ['Open the Look Inside chat in T3','T3'],['Open T3 and inspect it','Editor'],['Open T3 and type "hello" into Message','T3']]){
+    await f.tools.run('act',task,app);
+    assert.equal(f.calls.at(-1).req.mode,'act');
+  }
+});
+
+test('window inspection preserves the app through the queue even if the question omits it',windowsFreefall,async()=>{
+  const f=queueFixture({settings:freefallSettings});
+  for(const mode of ['view','brief']){
+    assert.ok((await f.tools.run(mode,'What is happening here?','T3 Code')).ok);
+    assert.equal(f.calls.at(-1).req.app,'T3 Code');
+    assert.equal(f.calls.at(-1).req.brief,true);
+  }
+  await f.tools.run('act','Open T3 if needed and inspect what is visible.','T3 Code');
+  assert.equal(f.calls.at(-1).req.brief,true);
+  await f.tools.run('act','Open Editor and look inside','Editor');
+  assert.equal(f.calls.at(-1).req.app,'Editor');
+  assert.equal(f.calls.at(-1).req.brief,true);
 });
 
 test('muting suppresses late spoken status and removes discarded findings',windowsFreefall,async()=>{

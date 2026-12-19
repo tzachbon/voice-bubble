@@ -175,6 +175,7 @@ class BridgeProvider:
 
     def __init__(self, bridge: Bridge, observation, question):
         self.question = question
+        self.findings = None
         self.bridge = bridge
         self.observation = observation
 
@@ -193,8 +194,9 @@ class BridgeProvider:
                 {"role": "user", "content": self.question},
             ]
             response = await self.bridge.request("provider_request", {"messages": evidence})
-            facts = response["text"]
-            yield "done " + json.dumps(facts, ensure_ascii=False)
+            # Freefall normalizes smart quotes in commands. Keep findings as data.
+            self.findings = response["text"]
+            yield 'done "inspected"'
             return
 
         serialized = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -342,8 +344,9 @@ async def run_worker(start: dict) -> None:
     elements.put(table)
     executor = BridgeExecutor(bridge, ring, elements, clock, killswitch)
     executor.observation = observation
+    provider = BridgeProvider(bridge, lambda: executor.observation, task if brief else None)
     brain = Brain(
-        provider=BridgeProvider(bridge, lambda: executor.observation, task if brief else None),
+        provider=provider,
         decider=None,
         ring=ring,
         executor=executor,
@@ -368,8 +371,8 @@ async def run_worker(start: dict) -> None:
         result = await brain.run(task)
     finally:
         executor.release_all()
-    if brief and result.status == "done" and result.summary and not executor.failure_code:
-        emit({"type": "findings", "id": task_id, "text": result.summary})
+    if brief and result.status == "done" and provider.findings and not executor.failure_code:
+        emit({"type": "findings", "id": task_id, "text": provider.findings})
     elif executor.completed:
         emit({"type": "result", "id": task_id, "result": {"done": True}})
     else:

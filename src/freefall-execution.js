@@ -299,4 +299,4 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
   return { observe, execute, get result() { return result; } };
 }
 
-module.exports = { createFreefallExecution, validApp };
+module.exports = { createFreefallExecution, validApp, appMatches };
