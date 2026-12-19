@@ -241,6 +241,8 @@ test('conversation: multiline body reaches the voice draft boundary separately f
   t.after(()=>f.controller.abort());
   f.begin();f.notify();f.reply(5,{});await f.answer;
   const body='שלום\n\n'+ 'An English paragraph. '.repeat(35)+'\nDo not send.';
+  const prompt=f.sent.find(m=>m.method==='thread/realtime/start').params.prompt;
+  assert.match(prompt,/Draft in search field.*site hostname/);
   const task='Draft in the empty editor';
   f.emit({id:81,method:'item/tool/call',params:{threadId:'ours',callId:'d1',tool:'voice_bubble',
     arguments:{mode:'act',goal:'draft',app:'Editor',task,draftText:body}}});

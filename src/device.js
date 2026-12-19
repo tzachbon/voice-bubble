@@ -6,6 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { validRequest, endpoint, runAgent, checkGames, complete, desktop } = require('./agent');
 const { freefallEnabled } = require('./logic');
 const { createFreefallExecution, validApp, appMatches } = require('./freefall-execution');
+const {searchDraft,webSearch}=require('./web-search');
 const { inventory, followUp, siteTab } = require('./site-tab');
 
 function provider(settings, values, storage) {
@@ -376,7 +377,11 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         const tabReader=tabs || (!command && process.platform==='win32' && require('./windows-tabs')(signal));
         let {task,app:target}=req;
         let site;
-        if (approved.previous) {
+        const query=searchDraft(req,draftBody);
+        if (query) {
+          task='Draft in search field';
+          site=readSite?.(task,signal);
+        } else if (approved.previous) {
           const previous=approved.previous;
           const reader=browserContext.active?.reader;
           if (!reader) throw Error('Window changed');
@@ -395,8 +400,11 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         } else if (appMatches(target,'Chrome') && /\btabs?\b/i.test(task)) {
           site=readSite?.(task,signal);
         }
-        progress('finding window');
-        const execution = createFreefallExecution({
+        if (!query) progress('finding window');
+        const execution = query ? webSearch(site,target,query,signal,async()=>{
+          await guard(signal);
+          if (!stillAllowed()) throw Error('Session ended');
+        },progress) : createFreefallExecution({
           tabs: tabReader,
           site,
           app: target,
