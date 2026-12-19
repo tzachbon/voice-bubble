@@ -47,6 +47,10 @@ contextBridge.exposeInMainWorld('bubble', {
     return ipcRenderer.invoke('bubble:live', token, offer);
   },
   beginSession: () => ipcRenderer.invoke('bubble:begin'),
+  recordStart: token => ipcRenderer.invoke('bubble:record-start',token),
+  recordChunk: (token,bytes) => ipcRenderer.invoke('bubble:audio',token,bytes),
+  recordStop: token => ipcRenderer.send('bubble:record-stop',token),
+  onStopRecorder: cb => ipcRenderer.on('bubble:stop-recorder',(_,token)=>cb(token)),
   endSession: (token) => {
     canStartLive = false;
     ipcRenderer.send('bubble:end', token);

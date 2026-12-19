@@ -13,7 +13,7 @@ const MARGIN = 24;
 const HIDE_ACK_TIMEOUT_MS = 800;
 const isMac = process.platform === 'darwin';
 
-let reports, transcript;
+let reports, transcript, recording;
 const log = event => {
   reports?.record(event);
   console.log('[voice-bubble]', event);
@@ -58,6 +58,7 @@ function prepareReader() {
 }
 
 function endDevice() {
+  recording?.finish();
   if (device) reports.record('session ended');
   device?.reasoning?.stop();
   if (device?.live && !device.codex) meter.end(device.token);
@@ -210,6 +211,20 @@ function trustedPage(wc, frame) {
   return state === 'shown' && bubble?.isVisible() && wc === bubble.webContents && !!frame
     && frame === wc.mainFrame && frame.url === bubbleUrl(settings.serverUrl).href;
 }
+ipcMain.handle('bubble:record-start',(e,token)=>{
+  if (!device?.recordable || device.token !== token || !trustedPage(e.sender,e.senderFrame)) return false;
+  device.recordable = false;
+  return recording.begin(token,e.senderFrame);
+});
+ipcMain.handle('bubble:audio',(e,token,bytes)=>{
+  if (!recording?.owns(token,e.senderFrame) || e.sender !== bubble?.webContents ||
+      e.senderFrame !== e.sender.mainFrame || e.senderFrame.url !== bubbleUrl(settings.serverUrl).href ||
+      !(recording.closing || (device?.token===token && trustedPage(e.sender,e.senderFrame)))) return false;
+  return recording.write(token,e.senderFrame,bytes);
+});
+ipcMain.on('bubble:record-stop',(e,token)=>{
+  if (recording?.owns(token,e.senderFrame)) recording.stop();
+});
 ipcMain.on('bubble:settings', (e) => {
   if (trustedPage(e.sender, e.senderFrame)) openSettings();
 });
@@ -266,6 +281,8 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
       (id,part) => sender.send('bubble:reason-result',session.token,id,part));
   }
   session.drafts = drafts;
+  recording?.stop();
+  session.recordable = !!recording?.armed;
   device = session;
   if (settings.selection && (settings.voice !== 'live' || settings.liveSelection) && ['win32','darwin'].includes(process.platform)) {
     session.selection = watchSelection((info, previous) => {
@@ -514,7 +531,12 @@ ipcMain.handle('settings:save', async (e, values) => {
     return { ok: false, error: 'Couldn’t save your settings. Check that your profile is writable and try again.' };
   }
   if (urlChanged || (values.reviewed === pendingMemory && pendingMemory)) pendingMemory = '';
-  if (urlChanged) { latestDraft = ''; transcript.disable(); }
+  if (urlChanged) {
+    latestDraft = '';
+    transcript.disable();
+    recording?.stop();
+    setupRecording(next.serverUrl);
+  }
   settings = next;
   bubble?.setOpacity(settings.opacity / 100);
   setOrigin();
@@ -534,9 +556,30 @@ ipcMain.handle('settings:save', async (e, values) => {
 
 // ---- tray ----------------------------------------------------------------
 
+function setupRecording(server) {
+  recording = require('./recording').recordings(path.join(app.getPath('userData'),'Temp','Recordings'),()=>{
+    if (!tray || app.isQuitting) return;
+    tray.setToolTip(recording.active ? 'Voice Bubble · Recording locally' : 'Voice Bubble');
+    buildTrayMenu();
+  }, Date.now, server);
+}
+
 function buildTrayMenu() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Settings', click: openSettings },
+    recording?.active ? {label:'Stop recording',click:()=>{
+      recording.stop();
+      bubble?.webContents.send('bubble:stop-recorder',device?.token);
+    }} : {label:'Record next call locally (24h)',type:'checkbox',checked:!!recording?.armed,
+      click:item=>{
+        try { recording.arm(item.checked); }
+        catch { require('electron').dialog.showErrorBox('Voice Bubble','Could not update recording. Check local storage.'); }
+        buildTrayMenu();
+      }},
+    {label:'Open local recordings',click:()=>{
+      try { recording.ensure(); void require('electron').shell.openPath(recording.directory); }
+      catch { require('electron').dialog.showErrorBox('Voice Bubble','Could not open local recordings.'); }
+    }},
     { label: 'Save local voice transcript for 24 hours', type: 'checkbox', checked: transcript.enabled(),
       click: item => {
         if (item.checked) transcript.enable();
@@ -573,6 +616,7 @@ app.whenReady().then(() => {
   transcript = temporaryTranscript(path.join(app.getPath('userData'), 'Temp'), buildTrayMenu);
   reports = diagnostics(path.join(app.getPath('userData'), 'Diagnostics'), app.getVersion(), transcript);
   settings = loadSettings(settingsFile);
+  setupRecording(settings.serverUrl);
   setOrigin();
 
   tray = new Tray(path.join(__dirname, '..', 'assets', 'trayTemplate.png'));

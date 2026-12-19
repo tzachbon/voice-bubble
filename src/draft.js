@@ -24,6 +24,10 @@ function focusRequest(task) {
 function draftRequest(task) {
   if (focusRequest(task)) return { target:'focus' };
   const s = task.trim().replace(/^(?:(?:okay|ok|hey|please|can you|could you|would you|just)[, ]+)+/i,'');
+  const noteText = /^Put this in Notepad: (.+)$/i.exec(s);
+  if (noteText) return {target:'note',text:noteText[1]};
+  const option = /^(?:choose|select|pick) (?:the )?(?:option )?["“]([^"”\r\n]{1,200})["”] in T3(?: Code)?[.!?]?$/i.exec(s);
+  if (option) return {target:'option',label:option[1]};
   const chat = /\b(?:t\s*(?:3|three)(?: code)?|(?:the |my )?agent(?:'s)? (?:chat|conversation|thread))\b/i;
   const note = /\bnote\s*(?:pad|book)\b/i;
   const destination = [chat.exec(s), note.exec(s)].filter(Boolean).sort((a,b) => a.index-b.index)[0];
@@ -49,15 +53,19 @@ function draftRequest(task) {
   return { target, text:reference.test(payload) || /^(?:the |that |my )?(?:prompt|message|draft) (?:there|here|in there)\b/i.test(payload) ? '' : payload };
 }
 
-function composer(node, found = []) {
-  if (!node || node.protected || /password|secure.?text/i.test(node.role + ' ' + node.name)) return found;
-  if (/^@s\w+:e\d+$/i.test(node.ref_id) && /^(?:edit|text ?(?:area|field|box)|document)$/i.test(node.role) &&
-      !node.readonly && !node.disabled && !node.read_only && !/search|filter|rename|title|url|find/i.test(node.name)) found.push(node);
-  for (const child of node.children || []) composer(child, found);
+function stateOf(node, key) {
+  return node[key] ?? (Array.isArray(node.states) ? node.states.includes(key) : node.states?.[key]);
+}
+function t3Controls(node, option, found = []) {
+  if (!node || stateOf(node,'protected') || stateOf(node,'disabled') || /password|secure.?text/i.test(node.role + ' ' + node.name)) return found;
+  if (/^@s\w+:e\d+$/i.test(node.ref_id) && !stateOf(node,'readonly') && !node.read_only &&
+      (option ? /^radio(?: ?button)?$/i.test(node.role) : /^(?:edit|text ?(?:area|field|box)|document)$/i.test(node.role) &&
+       !/search|filter|rename|title|url|find/i.test(node.name))) found.push(node);
+  for (const child of node.children || []) t3Controls(child, option, found);
   return found;
 }
 
-async function insertDraft(text, { command, signal, progress, approve, focusOnly = false }) {
+async function insertDraft(text, { command, signal, progress, approve, focusOnly = false, option }) {
   progress('finding window');
   const locate = async () => {
     const windows = (await command(['list-windows'])).filter(w => w.visible && w.accessible &&
@@ -65,33 +73,63 @@ async function insertDraft(text, { command, signal, progress, approve, focusOnly
     if (windows.length !== 1) throw Error('Draft unavailable');
     return windows[0];
   };
-  const target = await locate();
+  const target = {...await locate()};
+  let choices;
   const inspect = async () => {
     signal.throwIfAborted();
     const active = await locate();
     if (['id','pid','process_instance','title'].some(key => active[key] !== target[key])) throw Error('Window changed');
     const snap = await command(['snapshot','--window-id',target.id,'-i','--compact']);
-    const editors = composer(snap.tree);
+    const editors = t3Controls(snap.tree, option);
+    if (option) {
+      const names = editors.map(e=>String(e.name || '').trim());
+      const index = names.findIndex(name=>name.toLowerCase() === option.trim().toLowerCase());
+      if (editors.length < 2 || index < 0 || !editors[index].available_actions?.includes('Click') ||
+          new Set(names.map(n=>n.toLowerCase())).size !== names.length ||
+          names.some(n=>!n || /\b(?:submit|authorize|approve|grant access|allow once|always allow|deny permission)\b/i.test(n))) throw Error('Option unavailable');
+      if (choices && choices !== JSON.stringify(names)) throw Error('Window changed');
+      choices = JSON.stringify(names);
+      return editors[index];
+    }
     const candidates = editors.filter(e => /prompt|message|ask|composer|chat|follow.up/i.test(e.name));
     const matches = candidates.length ? candidates : editors.filter(e => !e.name &&
-      (e.focused || (focusOnly && !/^document$/i.test(e.role))));
-    if (matches.length !== 1) throw Error('Draft unavailable');
-    return matches[0];
+      (stateOf(e,'focused') || (focusOnly && !/^document$/i.test(e.role))));
+    const selected = matches.length > 1 ? matches.filter(e=>stateOf(e,'focused')) : matches;
+    if (selected.length !== 1) throw Error('Draft unavailable');
+    const field = selected[0];
+    if (editors.filter(e=>e.role===field.role && e.name===field.name).length!==1) throw Error('Draft unavailable');
+    // UI Automation exposes a final paragraph delimiter on Chromium editors.
+    return {...field, value:field.value?.replace(/\r?\n$/,'')};
   };
   progress('reading controls');
   const editor = await inspect();
+  if (option) {
+    const chosen = item => stateOf(item,'checked') || stateOf(item,'selected');
+    if (!chosen(editor)) {
+      if (!await approve(target,editor,{action:'select'})) throw Error('Cancelled');
+      const fresh = await inspect();
+      signal.throwIfAborted();
+      if (!chosen(fresh)) {
+        progress('using control');
+        await command(['click',fresh.ref_id]);
+      }
+      progress('checking result');
+      if (!chosen(await inspect())) throw Error('Unverified');
+    }
+    return {outcome:'control verified',reply:'The option is selected. I did not submit the form.'};
+  }
   if (focusOnly) {
     if (!await approve(target, editor, {action:'focus'})) throw Error('Cancelled');
     const fresh = await inspect();
     if (fresh.name !== editor.name || fresh.role !== editor.role) throw Error('Window changed');
     signal.throwIfAborted();
-    if (!fresh.focused && !fresh.states?.focused) {
+    if (!stateOf(fresh,'focused')) {
       progress('using control');
       await command(['focus', fresh.ref_id]);
     }
     progress('checking result');
     const result = await inspect();
-    if (result.name !== editor.name || result.role !== editor.role || !(result.focused || result.states?.focused)) {
+    if (result.name !== editor.name || result.role !== editor.role || !stateOf(result,'focused')) {
       throw Error('Unverified');
     }
     return {outcome:'control verified', reply:'The T3 message box is focused.'};
@@ -102,7 +140,8 @@ async function insertDraft(text, { command, signal, progress, approve, focusOnly
   if (fresh.name !== editor.name || fresh.role !== editor.role || fresh.value !== '') throw Error('Draft unavailable');
   signal.throwIfAborted();
   progress('entering text');
-  await command(['type',fresh.ref_id,'--stdin'],text);
+  const method = fresh.available_actions?.includes('SetValue') ? 'set-value' : 'type';
+  await command([method,fresh.ref_id,'--stdin'],text);
   progress('checking result');
   for (let i = 0; i < 3; i++) {
     if (i) await wait(180, undefined, { signal });
@@ -128,4 +167,4 @@ async function openNote(directory, text, signal) {
   return 'I saved a new text file in Voice Bubble’s Drafts folder and launched Notepad.';
 }
 
-module.exports = { t3App, draftRequest, insertDraft, openNote, suggestion };
+module.exports = { t3App, draftRequest, insertDraft, openNote, suggestion, stateOf };

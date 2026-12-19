@@ -25,6 +25,10 @@ function readKey(settings, storage) {
 }
 
 const failures = new Map([
+  ['Manual action', ['no action', 'I left that confirmation or submission for you. Nothing was clicked.']],
+  ['Foreground required', ['controls unavailable', 'That control requires foreground input. Background controls are still available.']],
+  ['T3 only', ['no action', 'T3 supports named question options, focusing the message box and unsent drafts. No action taken. Other apps are still available.']],
+  ['Option unavailable', ['controls unavailable', 'I could not match one selectable option in T3. Nothing was clicked. Other tasks are still available.']],
   ['Draft unavailable', ['draft retained', 'I couldn’t identify one empty T3 composer. Your draft is in Settings under Memory.']],
   ['Missing draft', ['no action', 'I don’t have a prompt for this call. Say “Put this in T3” followed by your prompt.']],
   ['Desktop action failed', ['helper failed', 'That app rejected the action. Check its accessibility permissions.']],
@@ -106,6 +110,10 @@ async function findT3Window(signal) {
   return /^[1-9]\d*$/.test(id) ? id : null;
 }
 
+function asksForT3(task) {
+  return /\b(?:at|in|on|see|read|check|describe|summari[sz]e|show me|look into|inspect|view|what['’]s happening with)\s+(?:(?:the|my|this|um|uh|at)\W+){0,6}t[ -]?(?:3|three)\b|^\s*t[ -]?(?:3|three)\b/i.test(task);
+}
+
 function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, t3Window = findT3Window } = {}) {
   const { app, safeStorage, dialog, desktopCapturer, screen } = electron;
   const guard = settings.allowDuringGames === true ? signal => signal.throwIfAborted() : checkAccess;
@@ -115,11 +123,11 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
   let display, targetT3;
   let approvedDraft;
   const modelFor = req => settings.planComputer ? settings.planModel : req.mode === 'view' && settings.visionModel ? settings.visionModel : settings.model;
-  const confirm = async (message, detail, button, signal, view = false) => {
+  const confirm = async (message, detail, button, signal, view = false, required = false) => {
     if (signal.aborted || !current()) return false;
     // Live sends transcript fragments with no turn-final event. A pause can split
     // an instruction, so preview the proposed change before acting on a prefix.
-    if (settings.handsFree === true && (!['live','codex'].includes(settings.voice) || view)) return true;
+    if (!required && settings.handsFree === true && (!['live','codex'].includes(settings.voice) || view)) return true;
     reports?.record('prompt shown');
     const choice = await dialog.showMessageBox(win, {
       type: 'question', title: 'Voice Bubble', message, detail, signal,
@@ -149,7 +157,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
       if (req.mode !== 'capture') await guard(signal);
       if (signal.aborted || !current()) return false;
       const view = req.mode === 'view';
-      targetT3 = view && /\b(?:at|in|on|see|read|check|describe|summari[sz]e|show me|look into|inspect|view|what['’]s happening with)\s+(?:(?:the|my|this|um|uh|at)\W+){0,6}t[ -]?(?:3|three)\b|^\s*t[ -]?(?:3|three)\b/i.test(req.task);
+      targetT3 = view && asksForT3(req.task);
       display = view && screen.getDisplayNearestPoint
         ? screen.getDisplayNearestPoint(screen.getCursorScreenPoint()) : screen.getDisplayMatching(win.getBounds());
       if (req.mode === 'capture') {
@@ -158,10 +166,13 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
       const plan = req.mode === 'act' && draftRequest(req.task);
       approvedDraft = null;
       if (plan) {
-        if (plan.target === 'blocked') return false;
-        if (plan.target === 'focus') {
+        if (plan.target === 'blocked') {
+          if (/\bt[ -]?(3|three)\b/i.test(req.task)) throw Error('T3 only');
+          return false;
+        }
+        if (['focus','option'].includes(plan.target)) {
           approvedDraft = plan;
-          return confirm('Focus the T3 message box?', 'No text will be entered or sent.', 'Continue', signal);
+          return true;
         }
         const prior = /what I (?:just )?said/i.test(req.task) ? req.previous : drafts.text || req.previous;
         approvedDraft = { target:plan.target, text:plan.text || prior };
@@ -193,10 +204,12 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
           : 'Saved the report in Diagnostics without a screenshot.';
       }
       const plan = approvedDraft;
-      if (plan?.target === 'focus') {
+      if (plan?.target === 'focus' || plan?.target === 'option') {
         return typeDraft(null, {
-          command:desktop(binary,signal,guard), signal, progress, focusOnly:true,
-          approve: target => confirm('Focus the T3 message box?', target.title, 'Focus', signal),
+          command:desktop(binary,signal,guard), signal, progress, focusOnly:!plan.label, option:plan.label,
+          approve: (target,item) => plan.label
+            ? confirm('Select this T3 option?',target.title + '\n' + item.name,'Select',signal,false,true)
+            : confirm('Focus the T3 message box?', target.title + '\n' + item.name, 'Focus', signal),
         }).catch(err => {
           if (err.message === 'Draft unavailable') throw Error('No controls');
           throw err;
@@ -218,7 +231,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
           progress('drafting in T3');
           return await typeDraft(text, {
             command:desktop(binary,signal,guard), signal, progress,
-            approve: target => confirm('Insert draft into T3?', target.title + '\n\n' + text, 'Insert unsent', signal),
+            approve: (target,item) => confirm('Insert draft into T3?', target.title + '\n' + item.name + '\n\n' + text, 'Insert unsent', signal),
           });
         } catch (err) {
           if (err.message === 'Cancelled') throw err;
@@ -238,10 +251,10 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         },
         approve: (target, item, action) => confirm('Confirm ' + action.action + ' in ' + target.app_name,
           [target.title, item.role + ' · ' + item.name, action.text || '', 'Requested task: ' + req.task].join('\n'),
-          'Allow action', signal),
+          'Allow action', signal, false, action.confirmSend),
       });
     },
   });
 }
 
-module.exports = { provider, readKey, deviceSession, localAgent };
+module.exports = { provider, readKey, deviceSession, localAgent, asksForT3 };

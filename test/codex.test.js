@@ -51,6 +51,9 @@ test('temporary voice-only thread accepts only its SDP, even before the start re
   const request=f.sent.at(-1);
   assert.equal(request.method,'thread/realtime/start');
   assert.equal(request.params.includeStartupContext,false);
+  assert.match(request.params.prompt,/Voice Bubble.*Codex Voice/);
+  assert.match(request.params.prompt,/ChatGPT.*sign-in/);
+  assert.equal(thread.baseInstructions,request.params.prompt);
   f.notify('other');
   f.notify();
   f.reply(5,{});
@@ -88,7 +91,7 @@ test('Codex rejects key auth, connected tools and untrusted server requests with
   }
 });
 
-test('Codex tools stay native, reject renderer actions, and end on hide without Live charges',async()=>{
+test('Codex tools stay native, reject renderer actions, and end on hide without Live charges',async t=>{
   const vm=require('node:vm');
   const file=require.resolve('../src/main');
   const handlers={};
@@ -110,7 +113,22 @@ test('Codex tools stay native, reject renderer actions, and end on hide without 
     reports={record(){}}; transcript={enabled:()=>false}; meter={};
     bubble={webContents:sender,isVisible:()=>true};state='shown';
   `,context);
+  const fs=require('node:fs');
+  const dir=fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(),'vb-ipc-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  context.store=require('../src/recording').recordings(dir,()=>{});
+  vm.runInContext('recording=store',context);
+  context.store.arm(true);
   const call=handlers['bubble:begin'](event);
+  const other={sender,senderFrame:{...sender.mainFrame}};
+  const start=handlers['bubble:record-start'], audio=handlers['bubble:audio'];
+  assert.equal(start(other,call.token),false);
+  assert.equal(start(event,'wrong'),false);
+  assert.equal(start(event,call.token),true);
+  assert.equal(start(event,call.token),false);
+  const header=Uint8Array.of(26,69,223,163);
+  assert.equal(audio(other,call.token,header),false);
+  assert.equal(audio(event,call.token,header),true);
   assert.equal(call.voice,'codex');
   assert.equal(call.computer,true);
   assert.equal(call.selection,['win32','darwin'].includes(process.platform));
@@ -119,6 +137,11 @@ test('Codex tools stay native, reject renderer actions, and end on hide without 
   assert.ok(!await handlers['bubble:task'](event,call.token,{mode:'act'}));
   assert.equal((await handlers['bubble:live'](event,call.token,'offer')).sdp,'v=0 answer');
   electron.ipcMain.emit('bubble:end',event,call.token);
+  assert.equal(context.store.closing,true);
+  assert.equal(audio(event,call.token,header),true);
+  electron.ipcMain.emit('bubble:record-stop',event,call.token);
+  assert.equal(audio(event,call.token,header),false);
+  assert.equal(context.store.armed,false);
   assert.equal(await handlers['bubble:live'](event,call.token,'offer'),null);
 });
 
@@ -166,7 +189,7 @@ test('Codex uses one local device task, reports progress and cancels work across
   const first=tools.run('view','Look at T3');
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(typeof finish,'function');
-  assert.equal(await tools.run('act','Click'),undefined);
+  assert.match((await tools.run('act','Click')).text,/did not start/);
   tools.setMuted(true);
   tools.setMuted(false);
   assert.equal(await first,undefined);

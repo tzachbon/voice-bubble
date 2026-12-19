@@ -2,16 +2,19 @@
 const {randomUUID} = require('node:crypto');
 const {editIntent} = require('./selection');
 const {checkGames} = require('./agent');
+const {asksForT3} = require('./device');
 
 // Only the local Codex process can invoke these. The remote page receives
 // progress and outcomes, never the tool arguments or raw selection.
 function codexTools(session, settings, current, progress, confirmEdit) {
-  const modes = settings.computer ? ['view','act','capture'] : [];
+  const modes = settings.computer ? ['view','act','capture','context','t3_option','t3_draft','t3_focus'] : [];
+  if (settings.computer && process.platform === 'win32') modes.push('notepad');
   if (session.selection) {
     modes.push('selection');
     if (settings.computer && settings.handsFree && settings.editSelection) modes.push('replace');
   }
-  let muted = false, busy = false, edit, active;
+  let muted = false, busy = null, edit, active;
+  let screen = null, last = null, t3Until = 0;
   function cancel() {
     active?.abort();
     session.cancel();
@@ -19,12 +22,36 @@ function codexTools(session, settings, current, progress, confirmEdit) {
     edit = null;
   }
   async function run(mode,task) {
-    if (busy || muted || !current() || !modes.includes(mode)) return;
+    if (muted || !current() || !modes.includes(mode)) return;
+    if (mode === 'context') return {ok:true,text:JSON.stringify({active:busy,last,screen})};
+    if (busy) return {ok:false,text:'A '+busy+' task is running. This request did not start. Use context for status.'};
+    if (mode==='t3_option') {
+      if (!task.trim() || task.length>200 || /["“”\r\n]/.test(task)) return {ok:false,text:'I need the exact option name.'};
+      task='Select the option "' + task + '" in T3';
+      mode='act';
+    } else if (mode==='t3_focus') {
+      task='Focus the input in T3';
+      mode='act';
+    } else if (mode==='t3_draft' || mode==='notepad') {
+      const prefix=mode==='t3_draft'?'Put this in T3: ':'Put this in Notepad: ';
+      task=prefix+task;
+      mode='act';
+    }
+    if (mode === 'view') {
+      t3Until = 0;
+      screen = null;
+    }
+    // Only a recent successful, explicitly targeted view can resolve an omitted app.
+    // The vision model's reply never supplies a command, a destination or text to type.
+    if (mode === 'act' && /^(?:(?:please|can you|could you|would you)[, ]+)*(?:interact with|focus|click(?: on| in)?) (?:the |this |that )?(?:chat |message )?(?:input(?: element| field| box)?|composer|text box)[?!. ]*$/i.test(task)) {
+      if (Date.now() >= t3Until) return {ok:false,text:'Ask which app the caller means. No action taken.'};
+      task = 'Focus the input in T3';
+    }
     const id = randomUUID().replaceAll('-','');
     active = new AbortController();
     const {signal} = active;
     const valid = () => !signal.aborted && !muted && current();
-    busy = true;
+    busy = mode;
     let outcome = 'task failed';
     try {
       progress(id,mode);
@@ -55,11 +82,18 @@ function codexTools(session, settings, current, progress, confirmEdit) {
         return {ok,text:ok ? 'Selection replaced.' : 'Selection changed or editing unavailable.'};
       }
       const result = await session.request(session.token,{id,mode,task,detailed:true});
-      if (!valid() || !result?.reply) return;
+      if (!valid()) return;
+      if (!result?.reply) return {ok:false,text:'This task was not accepted. Check its length and format. Other tools remain available.'};
       outcome = result.outcome;
-      return {ok:['task complete','text verified','control verified','note saved'].includes(outcome),text:result.reply};
+      if (mode === 'view' && outcome === 'task complete') {
+        screen = result.reply.slice(0,600);
+        if (asksForT3(task)) t3Until = Date.now() + 90000;
+      }
+      const ok=['task complete','text verified','control verified','note saved'].includes(outcome);
+      return {ok,text:ok ? result.reply : JSON.stringify({outcome,detail:result.reply,available:modes})};
     } finally {
-      busy = false;
+      busy = null;
+      last = {mode,outcome:valid() ? outcome : 'cancelled'};
       active = null;
       if (current()) progress(id,mode,valid() ? outcome : 'cancelled');
     }
