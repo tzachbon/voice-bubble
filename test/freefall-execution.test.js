@@ -376,3 +376,25 @@ test('a draft stops if the user typed during the final window identity check', a
   await assert.rejects(executor.execute({action:'type',id:controls[0].id,text:'hello'}));
   assert.ok(!f.native.some(call=>call.args[0]==='set-value'));
 });
+
+test('Open can be an editor name without being a navigation request', async () => {
+  for (const task of ['Type "hello" into Open','In Open type hello']) {
+    const f=fixture({task,fieldName:'Open'});
+    const executor=createFreefallExecution({app:'T3 Code',task,command:f.command});
+    assert.deepEqual((await executor.observe()).controls.map(c=>c.operation),['type']);
+  }
+});
+
+test('a document change during the last snapshot blocks the write', async () => {
+  const task='Type "hello" into Composer';
+  const f=fixture({task,fieldName:'Composer'});
+  let snapshots=0;
+  const executor=createFreefallExecution({app:'T3 Code',task,command:async (...args)=>{
+    const data=await f.command(...args);
+    if (data?.tree && ++snapshots===3) f.target.title='Different document';
+    return data;
+  }});
+  const {controls}=await executor.observe();
+  await assert.rejects(executor.execute({action:'type',id:controls[0].id,text:'hello'}),/Window changed/);
+  assert.ok(!f.native.some(c=>c.args[0]==='set-value'));
+});

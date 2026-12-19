@@ -89,6 +89,9 @@ function parseDraft(task) {
   const verb = /\b(?:type|draft|write|enter|fill|insert|put)\b/i.exec(masked);
   if (!verb) return none;
   const start = verb.index + verb[0].length;
+  const before = masked.slice(0,verb.index).trim();
+  const navigate = /\b(?:switch|navigate|go to|open)\b/i.test(before) &&
+    (!/^(?:in|into|at)\b/i.test(before) || /(?:\b(?:and|then)|[,;.])$/i.test(before));
   const rest = task.slice(start).trimStart().replace(/^:\s*/, '');
   const quoted = /^(?:"([^"]*)"|“([^”]*)”)/u.exec(rest);
   const prefix = task.slice(0,start);
@@ -98,9 +101,9 @@ function parseDraft(task) {
     if (!/^(?:in|into|at|to)\b/i.test(after) && (after || !trailing)) throw Error('Invalid text');
     const literal = quoted[1] ?? quoted[2];
     if (!literal.trim()) throw Error('Invalid text');
-    return {literal, destination:prefix + ' ' + after};
+    return {literal, destination:prefix + ' ' + after, navigate};
   }
-  if (trailing) return {literal:rest, destination:prefix};
+  if (trailing && !navigate) return {literal:rest, destination:prefix};
   // Prefer the explicit "into" delimiter. Never authorize just a prefix of
   // an ambiguous unquoted payload.
   const delimiters = [...rest.matchAll(/(?<=\s)(into|in|at)\b/gi)];
@@ -108,12 +111,12 @@ function parseDraft(task) {
   if (explicit.length > 1 || (!explicit.length && delimiters.length > 1)) throw Error('Invalid text');
   const split = explicit[0] || delimiters[0];
   if (!split) return none;
-  return {literal:rest.slice(0,split.index).trim(), destination:prefix + ' ' + rest.slice(split.index)};
+  return {literal:rest.slice(0,split.index).trim(), destination:prefix + ' ' + rest.slice(split.index), navigate};
 }
 
 function createFreefallExecution({ app, task, signal, command, checkAccess = async () => {}, current = () => true }) {
   if (!validApp(app) || typeof command !== 'function') throw Error('No such window');
-  const {literal, destination} = parseDraft(task);
+  const {literal, destination, navigate} = parseDraft(task);
   let target;
   let openedChat;
   let postClick;
@@ -173,12 +176,12 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
     const items = postClick ?? await readFresh();
     postClick = undefined;
     const isT3 = t3App.test(appName(app));
-    const mustNavigate = literal && /\b(?:switch|navigate|go to|open)\b/i.test(destination);
     const relevant = items.filter(item => {
       if (openedChat) return editable(item) && words(item.name) === words('Message ' + openedChat);
       const namedEditor = editable(item) && editorMentioned(destination, item.name);
       const namedChat = navigation(item, isT3) && containsPhrase(destination, chatName(item, isT3));
-      return mustNavigate ? namedChat : namedEditor || namedChat;
+      if (literal) return navigate ? namedChat : namedEditor;
+      return namedEditor || namedChat;
     });
     latest = new Map();
     const controls = relevant.slice(0, 50).map(item => {
@@ -239,6 +242,7 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
     // Recheck the field after window validation and use the newest reference.
     const final = unique(await readControls(), candidate => editable(candidate) && words(candidate.name) === words(item.name));
     if (!sameControl(item, final) || !sameState(item, final)) throw Error('Window changed');
+    await findTarget();
     await native(['set-value', final.ref, '--stdin'], text);
     const after = await readFresh('write');
     const fields = after.filter(candidate => editable(candidate) && words(candidate.name) === words(item.name));
