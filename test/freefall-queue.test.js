@@ -219,6 +219,51 @@ function codexFixture(tools) {
   return {answer,controller,sent,emit,reply,begin};
 }
 
+test('one spoken media request survives repeated Codex handoffs and returns one verified result',windowsFreefall,async t=>{
+  const gate=pending();
+  const f=queueFixture({settings:freefallSettings,request:()=>gate.promise});
+  const voice=codexFixture(f.tools);
+  t.after(()=>voice.controller.abort());
+  voice.begin();
+  await voice.answer;
+  const transcript=(kind,role='user')=>voice.emit({method:'thread/realtime/transcript/'+kind,params:{threadId:'ours',role,delta:'more',text:'complete'}});
+  const act=id=>voice.emit({method:'item/tool/call',id,params:{threadId:'ours',turnId:String(id),callId:'call'+id,
+    tool:'voice_bubble',arguments:{mode:'act',goal:'pause',app:id===31?'Example':'example',subject:'current',task:'Pause video '+id}}});
+  const response=id=>voice.sent.find(m=>m.id===id)?.result?.contentItems?.[0].text;
+  transcript('delta');act(30);transcript('delta');act(31);transcript('done');
+  await tick(()=>f.calls.some(c=>c.req));
+  gate.resolve({outcome:'pause verified'});
+  await tick(()=>response(30)&&response(31));
+  transcript('delta','assistant');transcript('done','assistant');act(32);
+  await tick(()=>response(32));
+  assert.equal(f.calls.filter(c=>c.req).length,1);
+  for (const id of [30,31,32]) assert.match(response(id),/Playback is paused/);
+  assert.ok(!voice.sent.some(m=>m.method==='thread/realtime/appendSpeech'));
+  transcript('delta');transcript('done');act(33);
+  await tick(()=>response(33));
+  assert.equal(f.calls.filter(c=>c.req).length,2);
+});
+
+test('slow media returns a receipt then speaks once, fast failure returns the blocker',windowsFreefall,async t=>{
+  const gate=pending(),spoken=[];
+  const f=queueFixture({settings:freefallSettings,request:()=>gate.promise});
+  t.after(()=>f.tools.cancel());
+  f.tools.setAppendText(text=>spoken.push(text));
+  const options={goal:'pause',subject:'current',requestId:'one',resultWait:18};
+  const receipt=await f.tools.run('act','Pause','Example',options);
+  assert.ok(receipt.id);
+  gate.resolve({outcome:'ambiguous tab'});
+  await tick(()=>spoken.length===1);
+  const replay=await f.tools.run('act','Pause that same video','Example',options);
+  assert.equal(replay.ok,false);
+  assert.match(replay.text,/More than one tab/);
+  assert.equal(f.calls.filter(c=>c.req).length,1);
+  const last=await f.tools.run('act','Pause','Example',{...options,requestId:'two'});
+  assert.match(last.text,/More than one tab/);
+  assert.equal(last.ok,false);
+  assert.equal(spoken.length,1);
+});
+
 test('orchestrated calls require a goal and carry task IDs for cancellation and status',async()=>{
   const calls=[];
   const f=codexFixture({modes:['act','context','cancel'],requiresTargetApp:true,orchestrated:true,

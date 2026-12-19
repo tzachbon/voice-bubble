@@ -57,11 +57,31 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
   let muted = false, busy = null, edit, active;
   let screen = null, last = null, t3Until = 0, appendText = null;
   const tasks=freefall ? desktop || orchestrator({worker:session,current}) : null;
+  // Only the background handoff waits briefly. Audio, task submission and other calls stay live.
+  const waiting=new Map();
+  function handoff(receipt,ms) {
+    const {id}=receipt;
+    const status=tasks.status(id);
+    const terminal=event=>({ok:event.status==='complete',text:summarize(event.outcome)});
+    if (status.last) return terminal(status.last);
+    if (status.active?.id!==id) return receipt;
+    if (waiting.has(id)) return waiting.get(id).promise;
+    const {promise,resolve}=Promise.withResolvers();
+    const finish=event=>{
+      clearTimeout(timer);
+      waiting.delete(id);
+      resolve(event?terminal(event):receipt);
+    };
+    const timer=setTimeout(finish,ms);
+    waiting.set(id,{promise,finish});
+    return promise;
+  }
   const detach=tasks?.listen(event=>{
     if (!current()) return;
     const {id,mode,outcome,findings,brief}=event;
     if (!outcome) return progress(id,mode);
     progress(id,mode,outcome);
+    if (waiting.has(id)) return waiting.get(id).finish(event);
     if (muted) { if (findings) tasks.forgetScreen(id); return; }
     if (!appendText) return;
     const failed=()=>{ if (!muted && current()) { tasks.deliveryFailed(id); progress(id,mode,'task failed'); } };
@@ -69,6 +89,7 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
     if (appendText(message,brief || ['play','pause','resume'].includes(event.goal),failed)===false) failed();
   });
   function cancel() {
+    for (const entry of waiting.values()) entry.finish();
     detach?.();
     active?.abort();
     if (!desktop) tasks?.close();
@@ -88,7 +109,8 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
     if (tasks && ['brief','view','act'].includes(mode)) {
       if (busy) return {ok:false,text:'Another task is running.'};
       const brief=mode!=='act'||(!options.goal && inspectionGoal(task,app));
-      return tasks.submit({task,app,brief,goal:options.goal,subject:options.subject,requestId:options.requestId});
+      const receipt=tasks.submit({task,app,brief,goal:options.goal,subject:options.subject,requestId:options.requestId});
+      return receipt.ok && options.resultWait ? handoff(receipt,options.resultWait) : receipt;
     }
 
     const requestedMode = mode;
@@ -175,6 +197,7 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
   return {modes,orchestrated:!!tasks,requiresTargetApp:freefall,run,cancel,inspectionGoal,
     setMuted(value) {
       muted=value;
+      if (muted) for (const entry of waiting.values()) entry.finish();
       if (muted && active) { active.abort(); session.cancel(); }
     },
     setAppendText(fn) { appendText=typeof fn==='function' ? fn : null; }};
