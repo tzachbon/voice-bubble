@@ -79,49 +79,33 @@ function hasComposer(items, name) {
   return items.some(item => editable(item) && words(item.name) === words('Message ' + name));
 }
 
-function quotedValues(task) {
-  return [...String(task).matchAll(/"([^"\r\n]{1,2000})"|“([^”\r\n]{1,2000})”/gu)]
-    .map(match => ({ value: match[1] || match[2], index: match.index, length: match[0].length }));
-}
-
-function unquotedText(task) {
-  const value = String(task);
-  const action = '(?:type|draft|write|enter|fill|insert|put)';
-  let match = new RegExp('\\b' + action + '\\s+(.+?)\\s+\\b(?:in|into|at)\\s+(?:the\\s+)?(.+)$', 'i').exec(value);
-  if (match) return match[1].trim();
-  match = new RegExp('\\b(?:in|into|at)\\s+(?:the\\s+)?(.+?)\\s+\\b' + action + '\\s+(.+)$', 'i').exec(value);
-  return match?.[2].trim() || '';
-}
-
-function hasDraftIntent(task) {
-  const quoted = quotedValues(task);
-  const unquoted = String(task).replace(/"[^"\r\n]*"|“[^”\r\n]*”/gu, ' ');
-  if (quoted.length) return (/\b(?:type|draft|write|enter|fill|insert|put)\b/i.test(unquoted) && /\b(?:in|into|at)\b/i.test(unquoted)) || !!unquotedText(unquoted);
-  return !!unquotedText(task);
-}
-
-function requestedText(task) {
-  const quoted = quotedValues(task);
-  if (quoted.length) {
-    const candidates = quoted.filter(match => {
-      const before = String(task).slice(0, match.index).replace(/"[^"\r\n]*"|“[^”\r\n]*”/gu, ' ');
-      const after = String(task).slice(match.index + match.length).replace(/"[^"\r\n]*"|“[^”\r\n]*”/gu, ' ');
-      return /\b(?:type|draft|write|enter|fill|insert|put)\b[^.!?]*$/i.test(before) &&
-        /^\s*(?:in|into|at|to)\b/i.test(after);
-    }).map(match => match.value);
-    if (candidates.length) return candidates.length === 1 && hasDraftIntent(task) ? candidates[0] : '';
-    return unquotedText(String(task).replace(/"[^"\r\n]*"|“[^”\r\n]*”/gu, ' '));
+// Keep the source span so dictated text can never nominate a target, even
+// when the same words also occur in the actual destination name.
+function parseDraft(task) {
+  const quotes = /"([^"\r\n]*)"|“([^”\r\n]*)”/gu;
+  const masked = task.replace(quotes, text => ' '.repeat(text.length));
+  const candidates = [...task.matchAll(quotes)].filter(match =>
+    /\b(?:type|draft|write|enter|fill|insert|put)\b[^.!?]*$/i.test(masked.slice(0, match.index)) &&
+    /^\s*(?:in|into|at|to)\b/i.test(masked.slice(match.index + match[0].length)));
+  if (candidates.length > 1) throw Error('Invalid text');
+  if (candidates.length) {
+    const [match] = candidates;
+    return {literal:match[1] ?? match[2], destination:masked};
   }
-  return unquotedText(task);
+  const action = '(?:type|draft|write|enter|fill|insert|put)';
+  const match = new RegExp('\\b' + action + '\\s+(.+?)\\s+\\b(?:in|into|at)\\s+(?:the\\s+)?(.+)$', 'di').exec(masked)
+    || new RegExp('\\b(?:in|into|at)\\s+(?:the\\s+)?.+?\\s+\\b' + action + '\\s+(.+)$', 'di').exec(masked);
+  if (!match) return {literal:'', destination:task};
+  const [start,end] = match.indices[1];
+  return {literal:task.slice(start,end).trim(), destination:task.slice(0,start) + ' ' + task.slice(end)};
 }
 
 function createFreefallExecution({ app, task, signal, command, checkAccess = async () => {}, current = () => true }) {
   if (!validApp(app) || typeof command !== 'function') throw Error('No such window');
-  // Only match destinations outside the literal draft, including unquoted dictation.
-  const literal = requestedText(task);
-  const destination = literal ? task.replaceAll(literal, ' ') : task;
+  const {literal, destination} = parseDraft(task);
   let target;
   let openedChat;
+  let postClick;
   let latest = new Map();
   let nextId = 1;
   const used = new Set();
@@ -139,20 +123,23 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
     return value;
   }
 
-  async function findTarget() {
+  async function findTarget(afterNavigation = false) {
     const windows = await native(['list-windows']);
     if (!Array.isArray(windows)) throw Error('No such window');
     const matches = windows.filter(window => safeWindow(window, app));
     if (matches.length > 1) throw Error('Ambiguous target');
     if (!matches.length) throw Error('No such window');
     if (target && !sameWindow(target, matches[0])) throw Error('Window changed');
-    if (!target) target = { ...matches[0] };
+    if (target && !afterNavigation && target.title !== matches[0].title) throw Error('Window changed');
+    if (!target || afterNavigation) target = { ...matches[0] };
     return matches[0];
   }
 
-  async function readFresh() {
-    await findTarget();
-    const snapshot = await native(['snapshot', '--window-id', target.id, '-i', '--compact']);
+  async function readFresh(afterNavigation = false) {
+    await findTarget(afterNavigation);
+    // Request the actual tree even when Electron activation guidance is inconclusive.
+    // A missing or partial tree still stops the task.
+    const snapshot = await native(['snapshot', '--window-id', target.id, '-i', '--compact', '--force-electron-a11y']);
     if (!snapshot?.tree || snapshot.complete === false) throw Error('No controls');
     const items = collect(snapshot.tree);
     await findTarget();
@@ -162,7 +149,10 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
   }
 
   async function observe() {
-    const items = await readFresh();
+    // Reuse the verified chat readback for planning only. Each action still
+    // resolves a new native reference in freshControl before dispatch.
+    const items = postClick ?? await readFresh();
+    postClick = undefined;
     const isT3 = t3App.test(appName(app));
     const relevant = items.filter(item => {
       if (openedChat) return editable(item) && words(item.name) === words('Message ' + openedChat);
@@ -180,7 +170,7 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
       if (!Number.isSafeInteger(nextId)) throw Error('Step limit');
       const id = nextId++;
       latest.set(id, item);
-      const operation = !editable(item) ? 'press' : hasDraftIntent(task) ? 'type' : 'focus';
+      const operation = !editable(item) ? 'press' : literal ? 'type' : 'focus';
       const draft = operation === 'type' ? literal : '';
       return { id, operation, literal:draft, role: item.role, name: item.name, value: editable(item) && empty(item.value) ? '' : editable(item) ? '[non-empty]' : '', group: item.group };
     });
@@ -211,12 +201,13 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
     unique(items, candidate => navigation(candidate, isT3) && words(chatName(candidate, isT3)) === words(title));
     const open = hasComposer(items, title) || item.selected;
     if (!open) await native(['click', item.ref]);
-    const after = await readFresh();
+    const after = await readFresh(!open);
     const opened = hasComposer(after, title) || after.some(candidate => navigation(candidate, isT3) &&
       words(chatName(candidate, isT3)) === words(title) && candidate.selected);
     if (!opened) throw Error('Unverified');
-    if (hasDraftIntent(task)) {
+    if (literal) {
       openedChat = title;
+      postClick = after;
       return { done: false };
     }
     result = { outcome: 'control verified', reply: 'The requested conversation is open.' };
@@ -240,7 +231,7 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
 
   async function executeFocus(observed) {
     const unquoted = String(task).replace(/"[^"\r\n]*"|“[^”\r\n]*”/gu, ' ');
-    if (!/\b(?:focus|put the cursor|place the cursor|move the caret)\b/i.test(unquoted) || hasDraftIntent(task) ||
+    if (!/\b(?:focus|put the cursor|place the cursor|move the caret)\b/i.test(unquoted) || literal ||
         !editable(observed) || !editorMentioned(destination, observed.name) || !observed.actions.includes('SetFocus')) throw Error('Unknown control');
     const { items, item } = await freshControl(observed);
     unique(items, candidate => editable(candidate) && words(candidate.name) === words(item.name));

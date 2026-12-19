@@ -49,6 +49,7 @@ function fixture({ app = 'T3 Code (Nightly)', task = '', fieldName, fieldValue =
     assert.ok(item, 'native action must use a ref from the fresh snapshot');
     if (args[0] === 'click' && item.element.kind === 'chat') {
       activeChat = item.element.chat;
+      target.title = activeChat;
       currentFieldName = 'Message ' + activeChat;
       value = '\n';
     } else if (args[0] === 'click' && item.element.kind === 'send') {
@@ -83,7 +84,9 @@ test('Freefall chat navigation uses the requested app and verifies the named cha
   assert.equal(f.currentFieldName, 'Message Chief-of-Staff Orchestrator');
   assert.equal(f.sends, 0);
   assert.ok(f.native.some(call => call.args[0] === 'click'));
-  assert.ok(f.native.filter(call => call.args[0] === 'snapshot').every(call => call.args.includes(f.target.id)));
+  const snapshots = f.native.filter(call => call.args[0] === 'snapshot');
+  assert.ok(snapshots.length > 0);
+  assert.ok(snapshots.every(call => call.args.includes(f.target.id) && call.args.includes('--force-electron-a11y')));
 });
 
 test('Freefall resolves the explicit T3 Code app to one visible nightly process', async () => {
@@ -284,9 +287,13 @@ test('once a chat switch is verified, a compound goal offers only its draft fiel
   const executor = createFreefallExecution({app:'T3 Code',task,signal:signal(),command:f.command});
   const first = await executor.observe();
   assert.deepEqual(await executor.execute({action:'click',id:first.controls[0].id}),{done:false});
+  const reads = f.native.length;
   const next = await executor.observe();
+  assert.equal(f.native.length, reads, 'reuse the post-click readback for planning');
   assert.deepEqual(next.controls.map(c=>c.name), ['Message Chief-of-Staff Orchestrator']);
   assert.deepEqual(await executor.execute({action:'type',id:next.controls[0].id,text:'hello'}),{done:true});
+  const operations = f.native.slice(reads).map(c=>c.args[0]);
+  assert.ok(operations.includes('snapshot') && operations.indexOf('snapshot') < operations.indexOf('set-value'));
   assert.equal(f.value, 'hello\n');
   assert.equal(f.sends, 0);
 });
@@ -309,4 +316,26 @@ test('a missing value never counts as proof an editor is empty', async () => {
   const {controls} = await executor.observe();
   await assert.rejects(executor.execute({action:'type',id:controls[0].id,text:'hello'}), /Field unavailable/);
   assert.ok(!f.native.some(call=>call.args[0]==='set-value'));
+});
+
+test('a different document in the same window cannot receive a pending draft', async () => {
+  const task = 'Type "hello" into Text editor';
+  const f = fixture({task,fieldName:'Text editor'});
+  f.target.title = 'Alice.txt';
+  const executor = createFreefallExecution({app:'T3 Code',task,command:f.command});
+  const {controls} = await executor.observe();
+  f.target.title = 'Bob.txt';
+  await assert.rejects(executor.execute({action:'type',id:controls[0].id,text:'hello'}), /Window changed/);
+  assert.ok(!f.native.some(call=>call.args[0]==='set-value'));
+});
+
+test('a draft can repeat the destination name without hiding the destination', async () => {
+  for (const task of ['Type "Design" into Message Design in Editor', 'In Message Design type Design',
+    'Type Design into Message Design']) {
+    const f = fixture({app:'Editor',task,fieldName:'Message Design'});
+    const executor = createFreefallExecution({app:'Editor',task,command:f.command});
+    const {controls} = await executor.observe();
+    assert.deepEqual(await executor.execute({action:'type',id:controls[0].id,text:'Design'}),{done:true});
+    assert.equal(f.value, 'Design\n');
+  }
 });
