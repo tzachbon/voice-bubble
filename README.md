@@ -96,6 +96,8 @@ Ask “Give me a status update” with the relevant work visible. Codex Voice ac
 
 Try “Go to Chrome and open the Plex tab” or “Switch to the Design chat in T3 Code.” Freefall can choose from up to 50 accessible navigation items across the requested app’s windows. The planner can see their labels, including tab titles. Voice Bubble checks the selected item again before reporting success. Matching titles in multiple windows can require clarification. When you ask to open an app, Voice Bubble can launch a machine-registered application in Program Files without arguments. Opening an app or switching tabs can bring its window forward. Say “in the background” to leave focus alone.
 
+For an existing tab, Voice Bubble checks the tab strip separately from page content. A unique named tab can be selected without another model call. If you already use agent-browser with Panerelay on Windows, Voice Bubble can also match a Chrome site name locally against authorized tab hostnames, even when the title has changed. This lookup does not send browsing URLs to the planner or enable browser access. Other requests still use your selected model.
+
 You can keep speaking, ask for status or cancel work. Desktop jobs run one at a time. Enable hands-free access and routine actions to skip prompts. Freefall can fill a named empty field. It cannot submit messages, run shell commands or click arbitrary screen coordinates. Cancellation cannot undo an action already applied.
 
 ## Local diagnostics

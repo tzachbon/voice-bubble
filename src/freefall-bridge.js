@@ -77,13 +77,18 @@ async function runFreefall({id, task, signal = AbortSignal.timeout(150000), ask,
       }
       if (brief && msg.type === 'findings' && findings && msg.text === findings) return {findings};
       if (brief && (seq || msg.type !== 'provider_request')) throw Error('Unverified');
-      if (msg.type === 'error' || msg.type === 'result') throw Error('Freefall refused an unverified action');
+      if (msg.type === 'error' || msg.type === 'result') {
+        if (!brief && observation.controls.every(c=>c.role==='tab') && msg.code==='unverified_completion') throw Error('No tabs');
+        throw Error('Freefall refused an unverified action');
+      }
       if (msg.requestId !== ++seq || seq > 36) throw Error('Invalid response');
       let result;
       if (msg.type === 'provider_request') {
         const messages = validateMessages(msg.messages);
         let text;
-        try { text = await ask(messages); } catch { throw Error('Freefall unavailable'); }
+        try {
+          text = !brief && observation.press ? 'press #'+observation.press : await ask(messages);
+        } catch { throw Error('Freefall unavailable'); }
         if (typeof text !== 'string' || !text.trim() || text.length > 8000) throw Error('Invalid response');
         if (brief) {
           findings = text.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/gu,' ').trim().slice(0,480);

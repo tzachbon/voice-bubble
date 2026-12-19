@@ -13,6 +13,7 @@ const events = new Set([
   'text verified', 'no action', 'window unavailable', 'controls unavailable', 'invalid text', 'window changed',
   'unverified', 'step limit', 'invalid response', 'provider failed', 'display unavailable', 'helper failed',
   'reading screen', 'analyzing screen', 'finding window', 'reading controls', 'checking result',
+  'tab unavailable', 'ambiguous tab', 'tab not exposed',
   'planning action', 'entering text', 'using control',
   'selection read', 'selection unavailable',
   'task complete', 'report saved', 'reply latency',

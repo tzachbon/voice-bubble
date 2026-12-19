@@ -57,6 +57,9 @@
       }
     }
   },
+  "dependencies": {
+    "tldts": "7.6.9"
+  },
   "devDependencies": {
     "agent-desktop": "1.4.1",
     "electron": "45.8.2",

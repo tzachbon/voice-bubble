@@ -330,10 +330,12 @@ test('screen questions use the selected Freefall queue and can be tracked while 
   await tick(()=>f.events.some(e=>e[2]==='task complete'));
 });
 
-test('open and inspect reaches the native T3 window and the voice handoff without using controls',windowsFreefall,async t=>{
+for (const [app,task] of [
+  ['T3 Code','Can you open T3 and take a look at what I have there inside?'],
+  ['Chrome','Check whether the Plex tab is open without switching tabs'],
+]) test('inspect '+app+' through the window and voice handoff without using controls',windowsFreefall,async t=>{
   const {localAgent}=require('../src/device');
   const settings={...freefallSettings,handsFree:true,routineActions:true,allowDuringGames:true};
-  const task='Can you open T3 and take a look at what I have there inside?';
   const steps=[],work=pending();
   const source=id=>({id,thumbnail:{isEmpty:()=>false,toJPEG:()=>Buffer.from(id)}});
   const agent=localAgent({app:{isPackaged:false},screen:{getDisplayMatching:()=>({id:1})},
@@ -357,7 +359,7 @@ test('open and inspect reaches the native T3 window and the voice handoff withou
   voice.begin();
   await voice.answer;
   voice.emit({id:93,method:'item/tool/call',params:{threadId:'ours',tool:'voice_bubble',callId:'look',
-    arguments:{mode:'act',task,app:'T3 Code'}}});
+    arguments:{mode:'act',task,app}}});
   await tick(()=>voice.sent.some(m=>m.id===93));
   assert.ok(voice.sent.find(m=>m.id===93).result.success);
   assert.equal(steps[0],'view');

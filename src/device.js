@@ -40,6 +40,11 @@ const failures = new Map([
   ['No action', ['no action', 'I couldn’t identify a safe action. No control was used. Please name the app and control.']],
   ['No such window', ['window unavailable', 'I couldn’t find an accessible window for that app. Open it and try again.']],
   ['No controls', ['controls unavailable', 'I found the window but it exposed no accessible controls.']],
+  ['No tabs', ['tab unavailable', 'I couldn’t find a matching accessible tab.']],
+  ['Tab not exposed', ['tab not exposed', 'The site is open but I couldn’t identify its tab in the window. Nothing was clicked.']],
+  ['Ambiguous tab', ['ambiguous tab', 'I found more than one matching tab.']],
+  ['Ambiguous target', ['window unavailable', 'More than one window matched.']],
+  ['Freefall refused an unverified action', ['no action', 'Freefall could not match a verified action.']],
   ['Unknown control', ['controls unavailable', 'I couldn’t match the requested control in that window.']],
   ['Invalid text', ['invalid text', 'I couldn’t safely enter the requested text in that field.']],
   ['Window changed', ['window changed', 'The window changed. I stopped to avoid using the wrong app.']],
@@ -129,7 +134,7 @@ function asksForT3(task) {
   return /\b(?:open|locate|at|in|on|see|read|check|describe|summari[sz]e|show me|look into|inspect|view|what['’]s happening with)\s+(?:(?:the|my|this|um|uh|at)\W+){0,6}t[ -]?(?:3|three)\b|^\s*t[ -]?(?:3|three)\b/i.test(task);
 }
 
-function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, appWindow = findAppWindow, command, freefall: freefallOverrides } = {}) {
+function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, appWindow = findAppWindow, command, tabs, siteReader, freefall: freefallOverrides } = {}) {
   const { app, safeStorage, dialog, desktopCapturer, screen } = electron;
   const guard = settings.allowDuringGames === true ? signal => signal.throwIfAborted() : checkAccess;
   const binary = app.isPackaged
@@ -288,8 +293,14 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
           return {outcome:'task complete',reply:result.findings};
         }
         const control = command || desktop(binary, signal, activeSignal => activeSignal.throwIfAborted());
+        const tabReader=tabs || (!command && require('./windows-tabs')(signal));
+        const readSite=siteReader ?? (command ? undefined : require('./site-tab').siteReader);
+        const site = /^(?:google )?chrome(?:\.exe)?$/i.test(req.app) && /\btabs?\b/i.test(req.task)
+          ? readSite?.(req.task,signal) : undefined;
         progress('finding window');
         const execution = createFreefallExecution({
+          tabs: tabReader,
+          site,
           app: req.app,
           task: req.task,
           signal,
@@ -307,7 +318,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
           },
           execute: execution.execute,
           onProgress: progress,
-        });
+        }).finally(()=>{tabReader?.close?.();site?.close?.();});
         if (completed?.done !== true || !execution.result) throw Error('Unverified');
         if (!stillAllowed()) throw Error('Freefall unavailable');
         return execution.result;

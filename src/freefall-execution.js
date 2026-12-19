@@ -142,7 +142,7 @@ function parseDraft(task) {
   return {literal:rest.slice(0,split.index).trim(), destination, field, navigate};
 }
 
-function createFreefallExecution({ app, task, signal, command, resolveApp = registeredApp, checkAccess = async () => {}, current = () => true }) {
+function createFreefallExecution({ app, task, signal, command, tabs, site, resolveApp = registeredApp, checkAccess = async () => {}, current = () => true }) {
   if (!validApp(app) || typeof command !== 'function') throw Error('No such window');
   const {literal, destination, field, navigate} = parseDraft(task);
   let targets;
@@ -154,18 +154,22 @@ function createFreefallExecution({ app, task, signal, command, resolveApp = regi
   let nextId = 1;
   const used = new Set();
   let result;
+  let inventory;
+  let page,siteItem;
 
-  async function native(args, input) {
+  async function guarded(operation) {
     signal?.throwIfAborted?.();
     if (!current()) throw Error('Session ended');
     await checkAccess(signal);
     signal?.throwIfAborted?.();
     if (!current()) throw Error('Session ended');
-    const value = await command(args, input);
+    const value = await operation();
     signal?.throwIfAborted?.();
     if (!current()) throw Error('Session ended');
     return value;
   }
+
+  const native = (args,input) => guarded(()=>command(args,input));
 
   async function findTarget(change) {
     const windows = await native(['list-windows']);
@@ -208,6 +212,26 @@ function createFreefallExecution({ app, task, signal, command, resolveApp = regi
   }
 
   async function readFresh(change) {
+    if (tabTask && tabs) {
+      const [scan,lookup]=await Promise.allSettled([
+        findTarget(change).then(window=>window ? guarded(()=>tabs(targets,null,signal)) : null),
+        site && guarded(site),
+      ]);
+      if (scan.status==='rejected') throw scan.reason;
+      if (lookup.status==='rejected') throw lookup.reason;
+      const rows=scan.value,match=lookup.value;
+      if (rows===null) return null;
+      if (!Array.isArray(rows) || !rows.length) throw Error('No tabs');
+      inventory=rows.map(({name,key,window,selected})=>({name,key,window,selected,role:'tab',group:'Tabs',actions:['Select']}));
+      if (match) {
+        const bound=inventory.filter(t=>t.name===match.title);
+        if (!bound.length) throw Error('Tab not exposed');
+        if (bound.length!==1 || !navigation(bound[0],false)) throw Error('Ambiguous tab');
+        page=match;
+        siteItem=bound[0];
+      }
+      return inventory;
+    }
     if (!await findTarget(change)) return null;
     if (opening() === 'only') return [];
     const items = await readControls();
@@ -222,6 +246,9 @@ function createFreefallExecution({ app, task, signal, command, resolveApp = regi
   const chatRequest = destination.replace(/^(?:please\s+)?(?:switch(?: to)?|navigate to|go to|open|select|click(?: on)?)\s+/i, '')
     .replace(/[.!?]\s+do not click send[.!?]?$/i, '');
   const fieldRequest = field ? field.replace(/^(?:in|into|at|to)\s+/i, '') : focus?.[1];
+  const tabTask = !literal && !focus && /\btabs?\b/i.test(task);
+  const tabGoal=words(task);
+  const explicitSwitch=/^(?:(?:can you|please|could you|would you) )*(?:open|show|bring|select|switch|go to|activate|navigate to|move to)\b/.test(tabGoal);
 
   function opening() {
     if (literal || focus) return false;
@@ -229,7 +256,7 @@ function createFreefallExecution({ app, task, signal, command, resolveApp = regi
     if (goal === words(task)) return false;
     const names = [app,installed?.name,installed?.product].filter(Boolean).map(n=>words(appName(n)));
     if (names.includes(goal)) return 'only';
-    return names.some(name=>goal.startsWith(name+' and ') || goal.startsWith(name+' then ') ||
+    return names.some(name=>goal.startsWith(name+' and ') || goal.startsWith(name+' then ') || goal.startsWith(name+' with ') ||
       goal.endsWith(' in '+name)) && 'continue';
   }
 
@@ -263,6 +290,9 @@ function createFreefallExecution({ app, task, signal, command, resolveApp = regi
   }
 
   async function observe() {
+    if (tabTask && (/\b(?:without (?:switching|selecting|activating)|do not switch|don t switch)\b/.test(tabGoal) ||
+        /^(?:(?:can you|please|could you|would you) )*(?:read|check whether|check if|tell me|is|are|inspect|describe|summarize|don t|do not|never)\b/.test(tabGoal)))
+      throw Error('No action');
     // Execution always refreshes the selected reference before dispatch.
     const items = postClick ?? await readFresh();
     postClick = undefined;
@@ -276,11 +306,26 @@ function createFreefallExecution({ app, task, signal, command, resolveApp = regi
     const choices = !chat ? [requestedEditor(items)] : literal ? [resolveTarget(items,true)] : destinations(items);
     const operation = chat ? 'press' : literal ? 'type' : 'focus';
     latest = new Map(choices.map(item=>[nextId++,item]));
-    return {controls:Array.from(latest,([id,item])=>({id, operation, literal:operation === 'type' ? literal : '',
-      role:item.role, name:item.name, value:chat ? (item.selected ? '[selected]' : '') : empty(item.value) ? '' : '[non-empty]', group:item.group}))};
+    const controls=Array.from(latest,([id,item])=>({id, operation, literal:operation === 'type' ? literal : '',
+      role:item.role, name:item.name, value:chat ? (item.selected ? '[selected]' : '') : empty(item.value) ? '' : '[non-empty]', group:item.group}));
+    if (!inventory) return {controls};
+    // A single explicitly named tab needs no second language-model decision.
+    const goal=' '+words(task)+' ';
+    const matches=inventory.filter(t=>words(t.name) && goal.includes(' '+words(t.name)+' '));
+    const [item]=matches;
+    const named=matches.length===1 && (goal.includes(' '+words(item.name)+' tab ') || goal.includes(' tab '+words(item.name)+' '));
+    const direct=explicitSwitch && !/\b(?:not|except|instead|never|don t|avoid|close|delete|before|after|unless|or|without)\b/.test(goal) &&
+      controls.find(c=>latest.get(c.id)===(siteItem || (named && item)));
+    return {controls,press:direct?.id};
+  }
+
+  async function verifySite(error) {
+    const fresh=await guarded(site);
+    if (!fresh || fresh.targetId!==page.targetId || fresh.host!==page.host || fresh.title!==page.title) throw Error(error);
   }
 
   function destinations(items) {
+    if (siteItem) return [siteItem];
     const options=items.filter(item=>navigation(item,isT3));
     if (!options.length) throw Error('No controls');
     if (options.length<=50) return options;
@@ -338,14 +383,26 @@ function createFreefallExecution({ app, task, signal, command, resolveApp = regi
     if (!navigation(observed, isT3)) throw Error('Unknown control');
     const title = chatName(observed, isT3);
     if (forbiddenAction.test(title)) throw Error('Unknown control');
-    const { items, item } = await freshControl(observed);
+    const { items, item } = inventory ? {items:inventory,item:observed} : await freshControl(observed);
     if (literal && resolveTarget(items, true) !== item) throw Error('Window changed');
     const candidates=items.filter(c=>navigation(c,isT3));
     const label=c=>words(chatName(c,isT3));
-    if (unique(candidates,c=>label(c)===label(item))!==item) throw Error('Destination unclear');
+    if (inventory && items.filter(c=>label(c)===label(item)).length!==1) throw Error('Ambiguous tab');
+    if (!inventory) unique(candidates,c=>label(c)===label(item));
     const goal=' '+words(destination)+' ';
     const named=candidates.filter(c=>goal.includes(' '+label(c)+' '));
     if (named.length && (!named.includes(item) || named.some(c=>label(c).length>label(item).length))) throw Error('Destination unclear');
+    if (inventory) {
+      await Promise.all([findTarget(),page && verifySite('Window changed')]);
+      const verified=await guarded(()=>tabs(targets,item,signal));
+      if (!verified?.selected || verified.key!==item.key || verified.window!==item.window || verified.name!==item.name)
+        throw Error('Unverified');
+      await findTarget(item.window);
+      await present(item.window);
+      if (page) await verifySite('Unverified');
+      result={outcome:'control verified',reply:'I verified the selected tab.'};
+      return {done:true};
+    }
     const open = (isT3 && hasComposer(items, title)) || item.selected;
     if (!open) await native(item.actions.includes('Select') ? ['select',item.ref,item.name] : ['click',item.ref]);
     const after = await readFresh(open ? undefined : item.window);

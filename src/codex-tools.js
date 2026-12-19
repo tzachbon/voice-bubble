@@ -10,7 +10,7 @@ const verifiedOutcomes = new Set(['task complete','text verified','control verif
 const knownOutcomes = new Set([
   ...verifiedOutcomes,'cancelled','partial','unknown','unverified','draft retained','task failed',
   'gaming pause','helper failed','no action','controls unavailable','invalid text','window unavailable',
-  'window changed','step limit','invalid response','provider failed','display unavailable',
+  'window changed','step limit','invalid response','provider failed','display unavailable','tab unavailable','ambiguous tab','tab not exposed',
 ]);
 function inspectionGoal(task, app) {
   if (!validApp(app) || /\b(?:type|draft|write|insert|enter|click|focus|switch|send|submit|select|paste)\b/i.test(task)) return false;
@@ -18,6 +18,7 @@ function inspectionGoal(task, app) {
   const open = /^open (?:or locate )?(?:(?:the|my) )?(.+?)(?: app)?(?: if needed)?(?:, | and | then )(?:then )?(.+)$/i.exec(goal);
   if (open && !appMatches(open[1],app)) return false;
   if (asksForT3(task) && !appMatches(app,'T3')) return false;
+  if (/^(?:check (?:whether|if)|tell me if|is|are)\b.*\btabs?\b.*\bopen\b/i.test(goal)) return true;
   return /^(?:take a look|look at|look inside|inspect|read|summari[sz]e|describe|tell me what)\b/i.test(open?.[2] || goal);
 }
 // Action outcomes use fixed messages. Only read-only briefs carry screen findings.
@@ -27,6 +28,9 @@ function summarize(outcome) {
     case 'control verified': return 'I verified the requested control change.';
     case 'window unavailable': return 'I couldn’t find one accessible window for the requested app.';
     case 'controls unavailable': return 'I couldn’t match a control for this action. I can still inspect the window.';
+    case 'tab unavailable': return 'I couldn’t find a matching accessible tab. What title should I look for?';
+    case 'tab not exposed': return 'I found the site open, but couldn’t match its tab in the window. I didn’t switch tabs.';
+    case 'ambiguous tab': return 'More than one tab matched. Which tab title did you mean?';
     case 'display unavailable': return 'I couldn’t capture the requested screen.';
     case 'provider failed': return 'The Freefall model was unavailable. Check the selected provider in Settings.';
     case 'gaming pause': return 'Computer access is paused during games in Settings.';
