@@ -2,6 +2,7 @@
 const { t3App, stateOf } = require('./draft');
 const { controls: nativeControls } = require('./agent');
 const {execFile} = require('node:child_process');
+const fs = require('node:fs/promises');
 const path = require('node:path');
 const run = require('node:util').promisify(execFile);
 
@@ -20,16 +21,86 @@ function validApp(value) {
 }
 
 function appMatches(actual, requested) {
-  const canonical=name=>appName(name).replace(/^google chrome$/,'chrome');
+  const canonical=name=>appName(name).replace(/^google chrome$/,'chrome').replace(/^microsoft edge$|^msedge$/,'edge');
   return canonical(actual) === canonical(requested) || (t3App.test(appName(actual)) && t3App.test(appName(requested)));
+}
+
+function validDraft(value) {
+  if (typeof value !== 'string') return false;
+  if (!value.length || value.length > 12000) return false;
+  const normalized = value.replace(/\r\n/g, '\n');
+  for (const character of normalized) {
+    const code = character.codePointAt(0);
+    if ((code >= 0xd800 && code <= 0xdfff) ||
+        ((code < 0x20 || (code >= 0x7f && code <= 0x9f)) && code !== 0x09 && code !== 0x0a) ||
+        code === 0x061c || code === 0x200e || code === 0x200f ||
+        (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x206f)) return false;
+  }
+  return true;
+}
+
+function normalizeDraft(value) { return value.replace(/\r\n/g, '\n'); }
+
+async function registeredMacApp(app, signal, { execute = run, realpath = fs.realpath } = {}) {
+  if (!validApp(app)) return null;
+  const canonical = appName(app).replace(/^google chrome$/,'chrome').replace(/^microsoft edge$|^msedge$/,'edge');
+  const names = canonical === 'chrome' ? ['Chrome', 'Google Chrome'] :
+    canonical === 'edge' ? ['Edge', 'Microsoft Edge'] : [app.trim()];
+  const quote = value => value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const predicate = `kMDItemContentType == "com.apple.application-bundle" && (${names.map(name => `kMDItemDisplayName == "${quote(name)}"c`).join(' || ')})`;
+  const roots = ['/Applications', '/System/Applications'];
+  const invoke = (exe, args) => execute(exe, args, { signal, timeout: 5000, windowsHide: true });
+  let paths;
+  try {
+    const listings = await Promise.all(roots.map(root => invoke('/usr/bin/mdfind', ['-0', '-onlyin', root, predicate])));
+    paths = [...new Set(listings.flatMap(result => String(result.stdout || '').split('\0').filter(Boolean)))];
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return null;
+  }
+  const matches = [];
+  for (const candidate of paths) {
+    let bundlePath;
+    try { bundlePath = await realpath(path.posix.resolve(candidate)); }
+    catch (error) { if (signal?.aborted) throw error; continue; }
+    if (!/\.app$/i.test(bundlePath) || !roots.some(root => bundlePath.startsWith(root + '/'))) continue;
+    let display, bundleId;
+    try {
+      const [displayResult, bundleResult] = await Promise.all([
+        invoke('/usr/bin/mdls', ['-raw', '-name', 'kMDItemDisplayName', bundlePath]),
+        invoke('/usr/bin/mdls', ['-raw', '-name', 'kMDItemCFBundleIdentifier', bundlePath]),
+      ]);
+      display = String(displayResult.stdout || '').trim();
+      bundleId = String(bundleResult.stdout || '').trim();
+    } catch (error) { if (signal?.aborted) throw error; continue; }
+    if (!display || !/^[\w.-]+$/u.test(bundleId) || !appMatches(display, app)) continue;
+    let workspacePath;
+    try {
+      const script = `ObjC.import('AppKit'); var url = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier(${JSON.stringify(bundleId)}); url ? ObjC.unwrap(url.path) : ''`;
+      workspacePath = String((await invoke('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script])).stdout || '').trim();
+      if (!workspacePath || await realpath(path.posix.resolve(workspacePath)) !== bundlePath) continue;
+    } catch (error) { if (signal?.aborted) throw error; continue; }
+    try { await invoke('/usr/sbin/spctl', ['--assess', '--type', 'execute', '--verbose=2', bundlePath]); }
+    catch (error) { if (signal?.aborted) throw error; continue; }
+    matches.push({ name: display, product: display, bundleId, path: bundlePath });
+  }
+  return matches.length === 1 ? matches[0] : null;
 }
 
 // Match the OS product name or executable, never a window title or a path
 // supplied by the model. Only machine-registered, installed programs qualify.
 async function registeredApp(app, signal) {
-  if (process.platform !== 'win32' || !validApp(app)) return null;
+  if (!validApp(app)) return null;
+  if (process.platform === 'darwin') return registeredMacApp(app, signal);
+  if (process.platform !== 'win32') return null;
   const script = [
     "$roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }",
+    "function Normalize-AppName([string]$name) {",
+    "  $value = [IO.Path]::GetFileNameWithoutExtension($name).ToLowerInvariant()",
+    "  if ($value -in @('google chrome')) { return 'chrome' }",
+    "  if ($value -in @('microsoft edge','msedge')) { return 'edge' }",
+    "  return $value",
+    "}",
     "Get-ChildItem 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths' | ForEach-Object {",
     "  $file = [string]$_.GetValue('')",
     "  $file = $file.Trim('\"')",
@@ -37,7 +108,7 @@ async function registeredApp(app, signal) {
     "  try { $file = [IO.Path]::GetFullPath($file) } catch { return }",
     "  if (!($roots | Where-Object { $file.StartsWith($_+'\\',[StringComparison]::OrdinalIgnoreCase) })) { return }",
     "  $item = Get-Item -LiteralPath $file -ErrorAction SilentlyContinue",
-    "  if ($item -and ($item.BaseName -eq $env:VB_APP -or $item.VersionInfo.ProductName -eq $env:VB_APP)) {",
+    "  if ($item -and ((Normalize-AppName $item.Name) -eq (Normalize-AppName $env:VB_APP) -or (Normalize-AppName $item.VersionInfo.ProductName) -eq (Normalize-AppName $env:VB_APP))) {",
     "    [pscustomobject]@{name=$item.Name;product=$item.VersionInfo.ProductName;path=$item.FullName}",
     "  }",
     "} | ConvertTo-Json -Compress",
@@ -75,13 +146,14 @@ function chatName(item, isT3) {
   return String(isT3 && /^button$/i.test(item.role) ? item.name.split(', ')[0] : item.name).trim();
 }
 
-function collect(root) {
+function collect(root, valueLimit = 2200) {
   return nativeControls(root).map(item => ({
     ref: item.ref,
     role: item.role,
     name: item.rawName,
     group: item.group,
-    value: typeof item.rawValue === 'string' ? item.rawValue.slice(0, 2200) : null,
+    value: typeof item.rawValue === 'string' ? item.rawValue.slice(0, valueLimit) : null,
+    valueTruncated: typeof item.rawValue === 'string' && item.rawValue.length > valueLimit,
     actions: item.actions || [],
     readonly: item.readonly === true,
     disabled: stateOf(item, 'disabled'),
@@ -96,7 +168,7 @@ function sameControl(a, b) {
 }
 
 function sameState(a, b) {
-  return a.value === b.value && a.readonly === b.readonly && a.disabled === b.disabled &&
+  return a.value === b.value && a.valueTruncated === b.valueTruncated && a.readonly === b.readonly && a.disabled === b.disabled &&
     a.protected === b.protected && a.selected === b.selected && a.focused === b.focused &&
     JSON.stringify(a.actions) === JSON.stringify(b.actions);
 }
@@ -143,9 +215,26 @@ function parseDraft(task) {
   return {literal:rest.slice(0,split.index).trim(), destination, field, navigate};
 }
 
-function createFreefallExecution({ app, task, signal, command, tabs, site, resolveApp = registeredApp, checkAccess = async () => {}, current = () => true }) {
+function structuredDraftTask(task) {
+  const value = String(task || '').trim();
+  if (/^draft in (?:the )?empty editor$/i.test(value)) return 'Type "draft" into the empty editor';
+  const chat = /^draft in message in (.+)$/i.exec(value);
+  if (!chat || chat[1].length > 120 || /[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u206f]/u.test(chat[1]) ||
+      forbiddenAction.test(chat[1])) return null;
+  const name = chat[1].trim();
+  return name ? `Switch to ${name} and type "draft" into Message ${name}` : null;
+}
+
+function createFreefallExecution({ app, task, draftBody, signal, command, tabs, site, resolveApp = registeredApp, checkAccess = async () => {}, current = () => true }) {
   if (!validApp(app) || typeof command !== 'function') throw Error('No such window');
-  const {literal, destination, field, navigate} = parseDraft(task);
+  const structuredDraft = draftBody !== undefined;
+  if (structuredDraft && !validDraft(draftBody)) throw Error('Invalid text');
+  const executionTask = structuredDraft ? structuredDraftTask(task) : task;
+  if (structuredDraft && !executionTask) throw Error('Invalid draft task');
+  const parsed = parseDraft(executionTask);
+  if (structuredDraft && parsed.literal && parsed.literal !== 'draft') throw Error('Invalid draft task');
+  const literal = structuredDraft ? 'draft' : parsed.literal;
+  const {destination, field, navigate} = parsed;
   let targets;
   let installed;
   let launched = false;
@@ -205,7 +294,7 @@ function createFreefallExecution({ app, task, signal, command, tabs, site, resol
     for (const target of targets) {
       const snapshot = await native(['snapshot', '--window-id', target.id, '-i', '--compact', '--force-electron-a11y']);
       if (!snapshot?.tree || snapshot.complete === false) throw Error('No controls');
-      for (const item of collect(snapshot.tree)) items.push({...item,window:target.id});
+      for (const item of collect(snapshot.tree, structuredDraft ? 12002 : 2200)) items.push({...item,window:target.id});
     }
     if (openedChat && !hasComposer(items, openedChat)) throw Error('Window changed');
     if (!items.length) throw Error('No controls');
@@ -285,6 +374,11 @@ function createFreefallExecution({ app, task, signal, command, tabs, site, resol
   }
 
   function requestedEditor(items) {
+    if (structuredDraft && /^(?:the )?empty editor$/i.test(String(fieldRequest || '').trim())) {
+      const candidates = items.filter(item => editable(item) && item.actions.includes('SetValue') && empty(item.value));
+      if (candidates.length !== 1) throw Error(candidates.length ? 'Destination unclear' : 'Field unavailable');
+      return candidates[0];
+    }
     const selected = resolveTarget(items, false);
     if (openedChat && words(selected.name) !== words('Message ' + openedChat)) throw Error('Destination unclear');
     return selected;
@@ -422,8 +516,11 @@ function createFreefallExecution({ app, task, signal, command, tabs, site, resol
   }
 
   async function executeText(observed, text) {
-    if (typeof text !== 'string' || !text.trim() || text.length > 2000 || literal !== text ||
-        /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(text)) throw Error('Invalid text');
+    const validText = structuredDraft ? text === 'draft' && validDraft(draftBody) :
+      typeof text === 'string' && !!text.trim() && text.length <= 2000 && literal === text &&
+        !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(text);
+    if (!validText) throw Error('Invalid text');
+    const value = structuredDraft ? normalizeDraft(draftBody) : text;
     if (!editable(observed) || !observed.actions.includes('SetValue')) throw Error('Field unavailable');
     const { items, item } = await freshControl(observed);
     if (requestedEditor(items) !== item || !empty(item.value)) throw Error('Field unavailable');
@@ -431,10 +528,13 @@ function createFreefallExecution({ app, task, signal, command, tabs, site, resol
     const final = requestedEditor(await readControls());
     if (!sameControl(item, final) || !sameState(item, final)) throw Error('Window changed');
     await findTarget();
-    await native(['set-value', final.ref, '--stdin'], text);
+    await native(['set-value', final.ref, '--stdin'], value);
     const after = await readFresh('write');
     const fields = after.filter(candidate => editable(candidate) && words(candidate.name) === words(item.name));
-    if (fields.length !== 1 || cleanValue(fields[0].value) !== text) throw Error('Unverified');
+    const rawReadback = fields.length === 1 ? fields[0].value : null;
+    const normalizedReadback = structuredDraft ? normalizeDraft(String(rawReadback ?? '')) : null;
+    const readback = structuredDraft ? (normalizedReadback === value + '\n' ? value : normalizedReadback) : cleanValue(rawReadback);
+    if (fields.length !== 1 || (structuredDraft && fields[0].valueTruncated) || readback !== value) throw Error('Unverified');
     result = { outcome: 'text verified', reply: 'I verified the text in the field. It is unsent.' };
     return { done: true };
   }
@@ -470,4 +570,14 @@ function createFreefallExecution({ app, task, signal, command, tabs, site, resol
   return { observe, execute, get result() { return result; } };
 }
 
-module.exports = { createFreefallExecution, validApp, appMatches, registeredApp };
+async function launchOnly(options) {
+  const execution = createFreefallExecution({ ...options, task: `Open ${options.app}` });
+  const observation = await execution.observe();
+  const [control] = observation.controls || [];
+  if (observation.controls?.length !== 1 || control.operation !== 'press' || control.group !== 'Applications') throw Error('Unverified');
+  const completed = await execution.execute({ action: 'click', id: control.id });
+  if (completed?.done !== true || execution.result?.outcome !== 'control verified' || execution.result?.evidence !== 'app') throw Error('Unverified');
+  return execution.result;
+}
+
+module.exports = { createFreefallExecution, launchOnly, validDraft, validApp, appMatches, registeredApp, registeredMacApp };

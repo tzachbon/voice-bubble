@@ -15,7 +15,7 @@ const events = new Set([
   'reading screen', 'analyzing screen', 'finding window', 'reading controls', 'checking result',
   'tab unavailable', 'ambiguous tab', 'tab not exposed', 'reading tabs',
   'playing verified','pause verified','player unavailable','playback unverified','tool unavailable',
-  'worker started','goal finished','first action',
+  'worker started','goal finished','first action','launch intent','launch dispatch','reply audio','speech ended','intent received',
   'planning action', 'entering text', 'using control',
   'selection read', 'selection unavailable',
   'task complete', 'report saved', 'reply latency',

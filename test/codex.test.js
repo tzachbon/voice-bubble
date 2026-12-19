@@ -219,3 +219,76 @@ test('Codex reads one selection and replaces only its approved edit ticket',asyn
   assert.equal(await tools.run('replace','Again'),undefined);
   assert.deepEqual(changes,['','New']);
 });
+
+test('conversation: explicit partial speech reaches preparation before the final tool call',async t=>{
+  const partials=[];
+  const f=fixture({modes:['act'],requiresTargetApp:true,orchestrated:true,
+    onUserSpeech:event=>partials.push(event)});
+  t.after(()=>f.controller.abort());
+  f.begin();f.notify();f.reply(5,{});await f.answer;
+  const emit=(role,delta,threadId='ours')=>f.emit({method:'thread/realtime/transcript/delta',params:{threadId,role,delta}});
+  emit('user','Open Mail','old'); emit('assistant','Open Mail');
+  emit('user','Open '); emit('user','Chrome and ');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(partials.at(-1)?.text,'Open Chrome and ');
+  assert.ok(partials.every(e=>!e.text.includes('Mail')));
+});
+
+test('conversation: multiline body reaches the voice draft boundary separately from the goal',async t=>{
+  const received=[];
+  const f=fixture({modes:['act'],requiresTargetApp:true,orchestrated:true,
+    async run(mode,task,app,options){received.push({task,app,body:options?.draftText});return {ok:true,text:'Saved'};}});
+  t.after(()=>f.controller.abort());
+  f.begin();f.notify();f.reply(5,{});await f.answer;
+  const body='שלום\n\n'+ 'An English paragraph. '.repeat(35)+'\nDo not send.';
+  const task='Draft in the empty editor';
+  f.emit({id:81,method:'item/tool/call',params:{threadId:'ours',callId:'d1',tool:'voice_bubble',
+    arguments:{mode:'act',goal:'draft',app:'Editor',task,draftText:body}}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(received.length,1,'draft dropped at tool boundary');
+  assert.deepEqual(received[0],{task,app:'Editor',body});
+});
+
+test('conversation: a draft without a destination is saved for copying and never submitted to the writer',async t=>{
+  const body='A draft without an app.\n\nשלום';
+  const writes=[];
+  const drafts={text:'',changed(){}};
+  const tools=codexTools({drafts,cancel(){}},
+    {voice:'codex',computer:true,handsFree:true,routineActions:true,freefallProvider:'9router'},
+    ()=>true,()=>{},async()=>false,
+    {listen:()=>()=>{},submit:args=>{writes.push(args);return {ok:false,text:'No target'};}});
+  const f=fixture(tools);
+  t.after(()=>{f.controller.abort();tools.cancel();});
+  f.begin();f.notify();f.reply(5,{});await f.answer;
+  f.emit({id:82,method:'item/tool/call',params:{threadId:'ours',callId:'d2',tool:'voice_bubble',
+    arguments:{mode:'act',goal:'draft',task:'Prepare a draft',draftText:body}}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(writes,[]);
+  assert.equal(drafts.text,body,'draft lost before destination resolution');
+});
+
+test('conversation: Codex final tool call alone starts one task without waiting for transcript events',async t=>{
+  const starts=[];
+  const f=fixture({modes:['act'],requiresTargetApp:true,orchestrated:true,
+    run:async(mode,task,app,options)=>{starts.push([mode,app,options.goal]);return {ok:true,text:'Accepted'};}});
+  t.after(()=>f.controller.abort());
+  f.begin();f.notify();f.reply(5,{});await f.answer;
+  const send=id=>f.emit({id,method:'item/tool/call',params:{threadId:'ours',callId:'late',
+    tool:'voice_bubble',arguments:{mode:'act',goal:'app',app:'Editor',task:'Open Editor'}}});
+  send(91);send(92);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(starts,[['act','Editor','app']]);
+});
+
+test('a ready call requests one spoken greeting as a developer event, never as user speech',async t=>{
+  const tools=require('../src/codex-tools').codexTools({cancel(){}},{voice:'codex'},()=>true,()=>{});
+  const f=fixture(tools);
+  t.after(()=>f.controller.abort());
+  f.begin();f.notify();f.reply(5,{});await f.answer;
+  tools.ready();tools.ready();
+  const events=f.sent.filter(x=>x.method?.startsWith('thread/realtime/append'));
+  assert.equal(events.length,1);
+  assert.equal(events[0].method,'thread/realtime/appendText');
+  assert.equal(events[0].params.role,'developer');
+  assert.match(events[0].params.text,/greeting/);
+});

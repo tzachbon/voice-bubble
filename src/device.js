@@ -62,7 +62,7 @@ const failures = new Map([
   ['Desktop unavailable', ['helper failed', 'The desktop helper couldn’t complete that step. Check the app and accessibility permissions.']],
 ]);
 
-function deviceSession({ settings, current, approve, execute, reports, onProgress, reset }) {
+function deviceSession({ settings, current, approve, execute, reports, onProgress, reset, releaseScreen }) {
   const token = randomUUID();
   const seen = new Set();
   const close = new AbortController();
@@ -87,7 +87,7 @@ function deviceSession({ settings, current, approve, execute, reports, onProgres
       let firstAction=true;
       const progress = phase => {
         if (!current() || signal.aborted) return;
-        if(firstAction && ['using control','entering text','reading tabs','reading screen'].includes(phase)) {
+        if(firstAction && ['launch dispatch','using control','entering text','reading tabs','reading screen'].includes(phase)) {
           reports?.record('first action',Date.now()-started);
           firstAction=false;
         }
@@ -113,6 +113,7 @@ function deviceSession({ settings, current, approve, execute, reports, onProgres
         const failure = failures.get(e.message) || ['task failed', 'I couldn’t complete that task. Check the app, model and desktop permissions.'];
         return finish(...failure);
       } finally {
+        releaseScreen?.(req.id);
         active = null;
         busy = false;
       }
@@ -142,7 +143,7 @@ function asksForT3(task) {
   return /\b(?:open|locate|at|in|on|see|read|check|describe|summari[sz]e|show me|look into|inspect|view|what['’]s happening with)\s+(?:(?:the|my|this|um|uh|at)\W+){0,6}t[ -]?(?:3|three)\b|^\s*t[ -]?(?:3|three)\b/i.test(task);
 }
 
-function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, appWindow = findAppWindow, command, tabs, siteReader, browserContext={}, freefall: freefallOverrides } = {}) {
+function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, appWindow = findAppWindow, command, tabs, siteReader, browserContext={}, freefall: freefallOverrides, screenContext } = {}) {
   const { app, safeStorage, dialog, desktopCapturer, screen } = electron;
   const guard = settings.allowDuringGames === true ? signal => signal.throwIfAborted() : checkAccess;
   const binary = app.isPackaged
@@ -193,14 +194,25 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
     if (!current() || !source || source.thumbnail.isEmpty()) throw Error('No display');
     return source.thumbnail.toJPEG(83);
   }
+  async function viewScreenshot(signal, req) {
+    if (targetApp) return screenshot(signal, targetApp, display);
+    if (screenContext) {
+      await guard(signal);
+      return screenContext.capture({ signal, requestId:req.id, authorized:true });
+    }
+    return screenshot(signal, null, display);
+  }
   return deviceSession({
     settings, current, reports, onProgress, reset:resetBrowser,
+    releaseScreen:id=>screenContext?.release?.(id),
     approve: async (req, signal) => {
       if (req.mode !== 'capture') await guard(signal);
       if (signal.aborted || !current()) return false;
       const view = req.mode === 'view';
       targetApp = view && asksForT3(req.task) ? 'T3 Code' : null;
-      if (view && useFreefall(req) && req.app !== undefined) {
+      const currentWindow = view && useFreefall(req) && typeof req.app === 'string' && /^current window$/i.test(req.app.trim());
+      if (currentWindow) targetApp=null;
+      if (view && useFreefall(req) && req.app !== undefined && !currentWindow) {
         if (!validApp(req.app) || (targetApp && !appMatches(req.app,targetApp))) throw Error('No such window');
         targetApp = req.app;
       }
@@ -217,6 +229,11 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         const dependencies = freefallOverrides || {...require('./freefall-provider'),
           runFreefall:availableTools.includes('freefall')?require('./freefall-bridge').runFreefall:portable};
         const configuration = freefallConfiguration();
+        if (req.early) {
+          if (!routine || !delegated || req.goal!=='app' || req.draftId) throw Error('Tool unavailable');
+          approvedFreefall = { id:req.id, provider:settings.freefallProvider, configuration };
+          return true;
+        }
         let available = false;
         try {
           available = await dependencies.canRunFreefall({ settings, chatAccount, safeStorage, signal }) === true;
@@ -240,7 +257,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         if (previous && !routine) return confirm('Switch Chrome tabs?', 'Select the existing '+previous.label+' tab in Chrome.', 'Switch once', signal);
         if (view) {
           const route = settings.freefallProvider === '9router' ? settings.apiBase : settings.freefallProvider;
-          return confirm('Check progress with Freefall?', req.task + '\n\nShare one screenshot of ' + (targetApp || 'the current display') + ' with ' + route +
+          return confirm('Check progress with Freefall?', req.task + '\n\nShare one screenshot of ' + (targetApp || (screenContext ? 'the current window' : 'the current display')) + ' with ' + route +
             '. A short summary goes to Codex Voice.', 'Check once', signal, true);
         }
         if (routine) return true;
@@ -294,7 +311,18 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         approvedFreefall = null;
         if (!approved || approved.id !== req.id || approved.provider !== settings.freefallProvider) throw Error('Freefall unavailable');
         const dependencies = approved.dependencies;
-        const stillAllowed = () => current() && sameFreefallConfiguration(approved.configuration);
+        const draftBody = req.draftId ? drafts.get?.(req.draftId) : undefined;
+        if (req.draftId && (!draftBody || req.goal!=='draft')) throw Error('Invalid text');
+        const stillAllowed = () => current() && sameFreefallConfiguration(approved.configuration) &&
+          (!req.draftId || drafts.get(req.draftId) === draftBody);
+        if (req.early) {
+          if (!routine || !stillAllowed()) throw Error('Tool unavailable');
+          progress('launch dispatch');
+          return require('./freefall-execution').launchOnly({
+            app:req.app, signal, command:command || desktop(binary,signal,guard),
+            checkAccess:guard, current:stillAllowed,
+          });
+        }
         if (approved.media) {
           return require('./playback').playback(readSite?.(req.task,signal),req,async()=>{
             await guard(signal);
@@ -322,12 +350,14 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
           const answer = await dependencies.askFreefall({settings, chatAccount, safeStorage, signal, messages});
           signal.throwIfAborted();
           if (!stillAllowed()) throw Error('Freefall unavailable');
+          if (req.mode === 'view' && !targetApp && screenContext &&
+              !await screenContext.validate({signal,requestId:req.id})) throw Error('Window changed');
           return answer;
         };
         if (req.mode === 'view') {
           progress('reading screen');
           // Start the worker while capturing. Only a verified image reaches the model.
-          const capture = screenshot(signal);
+          const capture = viewScreenshot(signal, req);
           const [,result] = await Promise.all([capture, dependencies.runFreefall({
             id:req.id, task:req.task, signal, brief:true,
             ask:async messages => {
@@ -370,6 +400,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
           tabs: tabReader,
           site,
           app: target,
+          draftBody,
           task,
           signal,
           command: control,
@@ -428,15 +459,22 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         }
       }
       const key = settings.planComputer ? null : readKey(settings, safeStorage);
+      const ask = async messages => {
+        const answer = settings.planComputer
+          ? await chatAccount.infer(settings.planModel, require('./chatgpt').planInput({messages},true), signal)
+          : await complete({ apiBase: settings.apiBase, model: modelFor(req), key }, messages, signal);
+        signal.throwIfAborted();
+        if (req.mode === 'view' && !targetApp && screenContext &&
+            !await screenContext.validate({signal,requestId:req.id})) throw Error('Window changed');
+        return answer;
+      };
       return runAgent(req, {
         delegated: settings.voice === 'codex' && req.delegated === true,
         signal, progress,
-        ask: messages => settings.planComputer
-          ? chatAccount.infer(settings.planModel, require('./chatgpt').planInput({messages},true), signal)
-          : complete({ apiBase: settings.apiBase, model: modelFor(req), key }, messages, signal),
+        ask,
         command: control,
         async capture() {
-          return 'data:image/jpeg;base64,' + (await screenshot(signal)).toString('base64');
+          return 'data:image/jpeg;base64,' + (await viewScreenshot(signal, req)).toString('base64');
         },
         approve: (target, item, action) => (routine && action.routine) || confirm('Confirm ' + action.action + ' in ' + target.app_name,
           [target.title, item.role + ' · ' + item.name, action.text || '', 'Requested task: ' + req.task].join('\n'),

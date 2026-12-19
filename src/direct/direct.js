@@ -20,8 +20,9 @@ function stop() {
   c.audio?.pause();
   c.context?.close();
   shell.endSession(c.token);
-  $('work').textContent='';
+  $('work').textContent='';$('heard').textContent='';
   $('cancel').hidden=true;
+  showResult(null);
 }
 function fail(c,reason) {
   if(call!==c)return;
@@ -38,6 +39,7 @@ function onData(c,event) {
   const {type,delegation}=event;
   if(type==='session.started') {
     clearTimeout(c.timer);
+    if(!c.ready){c.ready=true;if(c.voice==='codex')shell.voiceReady?.(c.token);}
     show('idle','Listening');
     return;
   }
@@ -51,9 +53,11 @@ function onData(c,event) {
     const text=event.delta??event.item?.text;
     if(typeof text!=='string'||event.client_event_id||(input&&c.muted))return;
     if(c.transcript)shell.transcript(c.token,input?'user':'assistant',text);
+    if(input&&!c.heard&&c.ready){c.heard=true;shell.voiceReady?.(c.token,false);}
     if(input&&Number.isFinite(event.end_ms)&&Number.isFinite(event.start_ms)) {
       if(event.start_ms-c.end>1200)c.words='';
       c.words=(c.words+text).slice(0,12001);
+      $('heard').textContent=c.words.trim().slice(-90);
       c.end=event.end_ms;
     }
   }
@@ -89,10 +93,14 @@ function levels(c,stream) {
 function animate(c) {
   if(call!==c)return;
   const now=performance.now(),out=c.output?.()||0,level=c.muted?0:c.mic();
-  if(level>5) c.spoke=now;
+  if(level>5) {
+    c.spoke=now;
+    if(c.voice==='codex' && c.ready && !c.heard){c.heard=true;shell.voiceReady?.(c.token,false);}
+  }
   const speaking=out>1;
   if(speaking && c.spoke && now-c.spoke>120) {
     shell.metric(c.token,'reply latency',Math.round(now-c.spoke));
+    shell.timing?.(c.token,'reply audio');
     c.spoke=0;
   }
   if(bar.dataset.state!=='connecting') {
@@ -115,7 +123,7 @@ async function start(){
   const device=await shell.beginSession();
   if(n!==generation){if(device)shell.endSession(device.token);return;}
   if(!device)return show('error','Unavailable');
-  const c=call={...device,words:'',end:-Infinity,used:-Infinity,seen:new Set(),jobs:new Set()};
+  const c=call={...device,words:'',end:-Infinity,used:-Infinity,seen:new Set(),jobs:new Map(),finished:new Set()};
   c.timer=setTimeout(()=>fail(c,'Timed out'),20000);
   try {
     const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
@@ -150,16 +158,60 @@ async function start(){
 }
 shell.onShow(start);
 shell.onHide(stop);
-shell.onCodexTask((token,id,mode,outcome)=>{
-  if(call?.token!==token)return;
-  if(outcome)call.jobs.delete(id);
-  else call.jobs.add(id);
-  call.active=call.jobs.values().next().value;
-  $('cancel').hidden=!call.active;
-  $('work').textContent=call.jobs.size>1?call.jobs.size+' tasks':call.active?'Working…':outcome;
+// Plain text only. A draft body stays in main and opens in its own card.
+function showResult(id,text,inserted=false) {
+  const card=$('result'),shown=id!==null;
+  card.dataset.job=shown?id:'';
+  $('result-text').textContent=!shown?'':text===null?(inserted?'Inserted · unsent':'Draft ready · not sent'):text;
+  $('copy').hidden=!shown||text===null;
+  $('copy').textContent='Copy';
+  $('open').hidden=!shown||text!==null||!shell.openResult;
+  if(card.hidden===!shown)return;
+  card.hidden=!shown;
+  shell.layout(0,true,shown);
+}
+const terminal=['complete','partial','unknown','cancelled'],live=['queued','active'];
+const names={act:'Computer task',view:'Checking screen',capture:'Saving report',text:'Drafting',selection:'Reading text',replace:'Review edit'};
+function renderJobs(c) {
+  const [id,job]=c.jobs.entries().next().value||[];
+  c.active=id;
+  $('cancel').hidden=!id;
+  if(!id)return;
+  const label=job.phase||(job.state==='queued'?'Waiting':names[job.mode]);
+  $('work').textContent=c.jobs.size>1?label+' · '+(c.jobs.size-1)+' more':label;
+}
+// Track every job by ID. Ignore late, repeated, out-of-order and malformed packets.
+shell.onCodexTask((token,id,mode,outcome,detail)=>{
+  const c=call;
+  if(c?.token!==token||typeof id!=='string'||!id||id.length>128||!Object.hasOwn(names,mode)||c.finished.has(id))return;
+  if(outcome!==undefined&&(typeof outcome!=='string'||outcome.length>64))return;
+  const info=detail&&typeof detail==='object'?detail:{},job=c.jobs.get(id);
+  const seq=Number.isSafeInteger(info.seq)?info.seq:null,state=[...terminal,...live].includes(info.state)?info.state:null;
+  if(seq!==null&&job?.seq!=null&&seq<=job.seq)return;
+  if(outcome||terminal.includes(state)){
+    c.finished.add(id);
+    c.jobs.delete(id);
+    if(info.hasDraft===true||typeof info.text==='string')showResult(id,info.hasDraft===true?null:info.text.slice(0,4000),outcome==='text verified');
+    if(!c.jobs.size)$('work').textContent=outcome||state;
+  } else {
+    if(!job&&c.muted)return;
+    c.jobs.set(id,{mode,seq,state,phase:job?.phase||(info.launch&&state==='active'?'Opening app…':null)});
+    if(info.hasDraft===true&&!job)showResult(id,null);
+  }
+  renderJobs(c);
 });
-shell.onProgress((token,id,phase)=>{if(call?.token===token)$('work').textContent=phase;});
+shell.onProgress((token,id,phase)=>{
+  const job=call?.token===token&&call.jobs.get(id);
+  if(job&&typeof phase==='string'){job.phase=phase;renderJobs(call);}
+});
 $('cancel').onclick=()=>{if(call?.active)shell.cancelTask(call.token,call.active);};
+$('copy').onclick=()=>{
+  const text=$('result-text').textContent;
+  getSelection().selectAllChildren($('result-text'));
+  navigator.clipboard.writeText(text).then(()=>{if($('result-text').textContent===text)$('copy').textContent='Copied';},()=>{if($('result-text').textContent===text)$('copy').textContent='Copy failed';});
+};
+$('open').onclick=()=>{if(call&&$('result').dataset.job)shell.openResult(call.token,$('result').dataset.job);};
+$('dismiss').onclick=()=>showResult(null);
 $('settings').onclick=()=>shell.openSettings();
 $('close').onclick=()=>shell.hide();
 $('pause').onclick=()=>{

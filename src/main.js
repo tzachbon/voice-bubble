@@ -37,15 +37,21 @@ let settingsWin = null;
 let onboarding = false;
 let state = 'hidden'; // 'hidden' | 'shown' | 'hiding'
 let askedMic = false;
-let device, desktopTasks;
+let device, desktopTasks, screenContext;
+const resultCard=require('./result-card')(require('electron'));
 const localOrigin='https://voice-bubble.invalid';
 const localPage=()=>!settings.serverUrl && ['live','codex'].includes(settings.voice);
 const pageUrl=()=>localPage()?localOrigin+'/index.html':bubbleUrl(settings.serverUrl).href;
-function stopTasks() { desktopTasks?.close(); desktopTasks=null; }
+function stopTasks() { screenContext?.clear();screenContext=null;desktopTasks?.close(); desktopTasks=null; }
 let liveStartAllowed = false;
 const { suggestion } = require('./draft');
 let pendingMemory = '';
 let latestDraft = '';
+const drafts=require('./working-drafts').workingDrafts(text=>{
+  latestDraft=text;
+  if (!text)resultCard.close();
+  notifyPersonal();
+});
 function notifyPersonal() {
   settingsWin?.webContents.send('settings:personal', { pendingMemory, latestDraft });
 }
@@ -62,6 +68,9 @@ function prepareReader() {
 }
 
 function endDevice() {
+  resultCard.close();
+  screenContext?.clear();
+  desktopTasks?.forgetScreen();
   recording?.finish();
   if (device) reports.record('session ended');
   device?.reasoning?.stop();
@@ -184,7 +193,7 @@ async function showBubble() {
   state = 'shown';
   liveStartAllowed = true;
   bubble.setAlwaysOnTop(true, 'screen-saver');
-  if (settings.selection) bubble.showInactive();
+  if (settings.selection || settings.voice==='codex') bubble.showInactive();
   else {
     bubble.show();
     if (isMac) app.focus({ steal: true });
@@ -245,12 +254,12 @@ ipcMain.on('bubble:record-stop',(e,token)=>{
 ipcMain.on('bubble:settings', (e) => {
   if (trustedPage(e.sender, e.senderFrame)) openSettings();
 });
-ipcMain.on('bubble:layout', (e, count, compact) => {
+ipcMain.on('bubble:layout', (e, count, compact, result) => {
   if (!trustedPage(e.sender, e.senderFrame) || !Number.isInteger(count) || count < 0 || count > 3) return;
   const bounds = bubble.getBounds();
   const area = screen.getDisplayMatching(bounds).workArea;
   const width = Math.min(area.width, 404 + (count ? 21 + 26 * count : 0));
-  const height = Math.min(area.height, compact === true ? 134 : SIZE);
+  const height = Math.min(area.height, (compact === true ? 134 : SIZE) + (result===true?128:0));
   bubble.setBounds({ x: Math.max(area.x, Math.min(area.x + area.width, bounds.x + bounds.width) - width),
     y: Math.max(area.y, Math.min(area.y + area.height, bounds.y + bounds.height) - height), width, height });
 });
@@ -287,7 +296,6 @@ ipcMain.on('bubble:suggest', (e, token, text) => {
 ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
   if (!trustedPage(sender, senderFrame)) return null;
   endDevice();
-  const drafts = { text:latestDraft, changed() { latestDraft = this.text; notifyPersonal(); } };
   const current = () => device === session && trustedPage(sender, senderFrame);
   const freefallActive = freefallEnabled(settings, process.platform);
   const chatAccount = settings.planComputer || (freefallActive && settings.freefallProvider === 'chatgpt') ? account() : null;
@@ -295,8 +303,10 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
     const runtimeSettings=settings;
     const browserContext={};
     const authorized=()=>desktopTasks===runtime && trustedPage(sender,senderFrame) && !app.isQuitting;
+    if (settings.voice==='codex') screenContext=require('./screen-context').createScreenContext(
+      require('electron'),bubble,runtimeSettings,()=>authorized() && !!device?.codex && !device.muted);
     const lane=()=>localAgent(require('electron'),bubble,runtimeSettings,authorized,{
-      plan:chatAccount,reports,drafts,browserContext,onProgress:(_,id,phase)=>{
+      plan:chatAccount,reports,drafts,browserContext,screenContext,onProgress:(_,id,phase)=>{
         if (authorized() && device) sender.send('bubble:progress',device.token,id,phase);
       },
     });
@@ -319,6 +329,7 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
       (id,part) => sender.send('bubble:reason-result',session.token,id,part));
   }
   session.drafts = drafts;
+  session.metric=(name,ms)=>reports.record(name,ms);
   recording?.stop();
   session.recordable = !!recording?.armed;
   device = session;
@@ -333,8 +344,13 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
   const instructions = [settings.instructions, settings.displayName && 'Preferred name: ' + settings.displayName,
     settings.memory && 'Approved preferences:\n' + settings.memory].filter(Boolean).join('\n');
   if (settings.voice === 'codex') {
+    session.resultJobs=new Set();
     session.codex = require('./codex-tools').codexTools(session,settings,current,
-      (id,mode,outcome) => sender.send('bubble:codex-task',session.token,id,mode,outcome),
+      (id,mode,outcome,detail) => {
+        if (!current())return;
+        if(detail?.hasDraft)session.resultJobs.add(id);
+        sender.send('bubble:codex-task',session.token,id,mode,outcome,detail);
+      },
       async (text,signal) => {
         const {response} = await require('electron').dialog.showMessageBox(bubble,{
           type:'question',message:'Replace the selection? Return to the editor after confirming.',detail:text,signal,
@@ -351,9 +367,34 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
   }
   return { token: device.token, planVoice: !!session.reasoning, planComputer: settings.planComputer, voice: settings.voice, transcript: transcript.enabled(), instructions, selection: !!session.selection && (settings.voice !== 'live' || settings.liveSelection), editSelection: settings.voice !== 'live' && !!session.selection && settings.editSelection, review: !!pendingMemory, computer: settings.computer, diagnostics: true };
 });
+async function prepareScreen(session) {
+  if (!screenContext) return;
+  try {
+    if (!settings.allowDuringGames) await require('./agent').checkGames(AbortSignal.timeout(3000));
+    if (device===session && !session.muted) await screenContext?.start();
+  } catch { /* No speculative capture if the game check is unavailable. */ }
+}
+ipcMain.on('bubble:ready',(e,token,allow)=>{
+  if(!device?.codex || device.token!==token || !trustedPage(e.sender,e.senderFrame))return;
+  if(allow===false){device.codex.ready(false);return;}
+  if(device.ready || device.muted)return;
+  device.ready=true;
+  device.codex.replay();
+  const session=device;
+  setTimeout(()=>{ if(device===session && !session.muted)session.codex.ready(); },400);
+  void prepareScreen(device);
+});
+ipcMain.on('bubble:result',(e,token,id)=>{
+  if(device?.token!==token || !device?.resultJobs?.has(id) || !trustedPage(e.sender,e.senderFrame))return;
+  resultCard.open(bubble,()=>drafts.forJob(id));
+});
 ipcMain.on('bubble:codex-mute',(e,token,muted)=>{
-  if (device?.codex && token === device.token && typeof muted === 'boolean' && trustedPage(e.sender,e.senderFrame))
+  if (device?.codex && token === device.token && typeof muted === 'boolean' && trustedPage(e.sender,e.senderFrame)) {
+    device.muted=muted;
     device.codex.setMuted(muted);
+    if(muted)screenContext?.clear();
+    else if(device.ready)void prepareScreen(device);
+  }
 });
 ipcMain.on('bubble:reason',(e,token,id,packet)=>{
   if (device?.reasoning && device.token === token && trustedPage(e.sender,e.senderFrame))
@@ -382,7 +423,7 @@ ipcMain.on('bubble:transcript', (e, token, role, text) => {
 });
 ipcMain.on('bubble:metric', (e, token, event, ms) => {
   if (device && token === device.token && trustedPage(e.sender, e.senderFrame) &&
-      ['reply latency', 'system echo cancellation', 'standard echo cancellation', 'voice error'].includes(event)) {
+      ['reply latency','reply audio','speech ended', 'system echo cancellation', 'standard echo cancellation', 'voice error'].includes(event)) {
     reports.record(event, ms);
   }
 });
@@ -511,8 +552,7 @@ ipcMain.on('settings:dismiss', (e, key, text) => {
   if (!fromSettings(e)) return;
   if (key === 'memory' && text === pendingMemory) pendingMemory = '';
   if (key === 'draft' && text === latestDraft) {
-    latestDraft = '';
-    if (device?.drafts) device.drafts.text = '';
+    drafts.clear();
   }
   notifyPersonal();
   if (device && !pendingMemory) bubble.webContents.send('bubble:review', device.token, false);
@@ -609,7 +649,7 @@ ipcMain.handle('settings:save', async (e, values) => {
   }
   if (urlChanged || (values.reviewed === pendingMemory && pendingMemory)) pendingMemory = '';
   if (urlChanged) {
-    latestDraft = '';
+    drafts.clear();
     transcript.disable();
     recording?.stop();
     setupRecording(next.serverUrl);

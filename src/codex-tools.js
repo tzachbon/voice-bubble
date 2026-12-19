@@ -20,6 +20,7 @@ function inspectionGoal(task, app) {
 // Action outcomes use fixed messages. Only read-only briefs carry screen findings.
 function summarize(outcome) {
   switch (outcome) {
+    case 'draft retained': return 'The draft is saved. It was not verified in the editor. Use Copy in the draft card.';
     case 'text verified': return 'I verified the text in the field and left it unsent.';
     case 'playing verified': return 'I verified the requested media is playing and its clock is advancing.';
     case 'pause verified': return 'Playback is paused.';
@@ -58,7 +59,25 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
   let screen = null, last = null, t3Until = 0, appendText = null;
   const tasks=freefall ? desktop || orchestrator({worker:session,current}) : null;
   // Only the background handoff waits briefly. Audio, task submission and other calls stay live.
-  const waiting=new Map();
+  const waiting=new Map(), silentReads=new Set();
+  let spokenTurn;
+  let greeted=false, seq=0, attached=true;
+  const turn=tasks && require('./voice-turn').voiceTurn(tasks,
+    ()=>attached && current() && !muted && settings.handsFree && settings.routineActions,session.metric);
+  function publish(event) {
+    const {id,mode,outcome,findings,draftId,status}=event;
+    if (draftId)session.drafts?.bind?.(id,draftId);
+    const detail={seq:++seq,state:status,hasDraft:!!draftId};
+    if(findings && !muted)detail.text=findings;
+    if(event.early)detail.launch=true;
+    progress(id,mode,outcome,detail);
+  }
+  function ready(allow=true) {
+    if (greeted || !current() || muted || !attached)return;
+    greeted=true;
+    if (!allow)return;
+    appendText?.('[Voice Bubble session opened. Give a very short greeting in the preferred language, then wait. Do not call tools.]','greeting');
+  }
   function handoff(receipt,ms) {
     const {id}=receipt;
     const status=tasks.status(id);
@@ -79,8 +98,17 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
   const detach=tasks?.listen(event=>{
     if (!current()) return;
     const {id,mode,outcome,findings,brief}=event;
-    if (!outcome) return progress(id,mode);
-    progress(id,mode,outcome);
+    if (muted && findings) tasks.forgetScreen(id);
+    if (turn.obsolete.has(id)) {
+      if (findings)tasks.forgetScreen(id);
+      if (outcome) {
+        waiting.get(id)?.finish({status:'cancelled',outcome:'cancelled'});
+        publish({...event,outcome:'cancelled',status:'cancelled',findings:undefined});
+      }
+      return;
+    }
+    if (desktop || event.status!=='queued')publish(event);
+    if (!outcome || event.early || silentReads.delete(id))return;
     if (waiting.has(id)) return waiting.get(id).finish(event);
     if (muted) { if (findings) tasks.forgetScreen(id); return; }
     if (!appendText) return;
@@ -89,8 +117,10 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
     if (appendText(message,brief || ['play','pause','resume'].includes(event.goal),failed)===false) failed();
   });
   function cancel() {
+    attached=false;
     for (const entry of waiting.values()) entry.finish();
     detach?.();
+    tasks?.suspendSensitive?.();
     active?.abort();
     if (!desktop) tasks?.close();
     if (!tasks || desktop) session.cancel();
@@ -105,11 +135,49 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
     }
     if (mode==='cancel') return tasks.cancel(task.toLowerCase());
     if (muted) return;
-    if (mode==='update') return tasks.update(options.id,{task,app,...options});
+    let draftId;
+    if (options.draftText!==undefined) {
+      if(!tasks || !session.drafts || !['act','update'].includes(mode) || options.goal!=='draft' ||
+         typeof options.draftText!=='string')return {ok:false,text:'Invalid draft request.'};
+      const body=options.draftText.replace(/\r\n/g,'\n');
+      if(!require('./freefall-execution').validDraft(body))
+        return {ok:false,text:'The draft needs valid text within 12,000 characters. I kept the previous draft.'};
+      if(mode==='update'){
+        if(!options.id)return {ok:false,text:'Specify the draft to update.'};
+        const prior=tasks.status(options.id);
+        if(!prior.active && !prior.queued.length)return {ok:false,text:'That task has already ended.'};
+        session.drafts.release?.(options.id);
+      }
+      if(session.drafts.save)draftId=session.drafts.save(body);
+      else {session.drafts.text=body;session.drafts.changed?.();}
+      const saved=()=>{
+        const id=randomUUID().replaceAll('-','');
+        publish({id,mode:'act',draftId,status:'partial',outcome:'draft retained'});
+        return {ok:true,id,text:'Draft saved locally. No verified insertion. It remains unsent. Use the draft card to copy it.'};
+      };
+      if (!draftId || !validApp(app) || !app || app!==app.trim()) {
+        if(mode==='update') tasks.cancel(options.id);
+        return saved();
+      }
+      const input={task,app,draftId,goal:'draft',requestId:options.requestId};
+      if(mode==='update'){
+        const result=tasks.update(options.id,input);
+        if(result.ok){session.drafts.bind(options.id,draftId);return result;}
+        return saved();
+      }
+      const result=turn.dispatch(input);
+      if (result.ok) session.drafts.bind?.(result.id,draftId);
+      return result.ok?result:saved();
+    }
+    if (mode==='update') {
+      if (!options.id) return {ok:false,text:'Specify the task to update.'};
+      return tasks.update(options.id,{task,app,...options});
+    }
     if (tasks && ['brief','view','act'].includes(mode)) {
       if (busy) return {ok:false,text:'Another task is running.'};
-      const brief=mode!=='act'||(!options.goal && inspectionGoal(task,app));
-      const receipt=tasks.submit({task,app,brief,goal:options.goal,subject:options.subject,requestId:options.requestId});
+      const brief=mode!=='act'||((!options.goal || options.goal==='other') && inspectionGoal(task,app));
+      const receipt=turn.dispatch({task,app,brief,goal:brief?undefined:options.goal,subject:options.subject,requestId:options.requestId});
+      if (receipt.ok && brief) return {...receipt,text:receipt.text+' Screen read pending. End this handoff silently. No access failure has been reported.'};
       return receipt.ok && options.resultWait ? handoff(receipt,options.resultWait) : receipt;
     }
 
@@ -195,7 +263,27 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
     }
   }
   return {modes,orchestrated:!!tasks,requiresTargetApp:freefall,run,cancel,inspectionGoal,
+    ready,
+    heardAssistant(){greeted=true;},
+    onUserSpeech(event){
+      greeted=true;
+      if(muted || !current())return;
+      if (event.turnId!==spokenTurn) {
+        spokenTurn=event.turnId;
+        // An earlier finding still belongs on its card. Speaking it now can
+        // make the model answer a new question with the previous result.
+        for (const job of tasks?.pending?.() || []) if (job.mode==='view') silentReads.add(job.id);
+      }
+      turn?.hear(event);
+    },
+    replay(){for(const event of tasks?.pending?.()||[])publish(event);},
     setMuted(value) {
+      if(value){
+        greeted=true;
+        tasks?.suspendSensitive?.();
+        tasks?.forgetScreen?.();
+        turn?.stop();
+      }
       muted=value;
       if (muted) for (const entry of waiting.values()) entry.finish();
       if (muted && active) { active.abort(); session.cancel(); }

@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createFreefallExecution } = require('../src/freefall-execution');
+const { createFreefallExecution, launchOnly, validDraft, appMatches, registeredMacApp } = require('../src/freefall-execution');
 
 function fixture({ app = 'T3 Code (Nightly)', task = '', fieldName, fieldValue = '\n', duplicate = false, dirty = false,
   chats = ['Previous', 'Chief-of-Staff Orchestrator'] } = {}) {
@@ -485,4 +485,156 @@ test('a newly appearing exact editor cannot redirect a draft planned for a chat 
     await assert.rejects(executor.execute({action:'type',id:controls[0].id,text:'hello'}), /Field unavailable|Window changed/);
     assert.ok(!f.native.some(call=>call.args[0]==='set-value'));
   }
+});
+
+test('Edge aliases match the registered Microsoft Edge product and executable', () => {
+  assert.equal(appMatches('Microsoft Edge', 'Edge'), true);
+  assert.equal(appMatches('msedge.exe', 'Edge'), true);
+  assert.equal(appMatches('Edge', 'msedge'), true);
+});
+
+test('launchOnly launches and presents only the explicit verified app', async () => {
+  const entry = { name: 'msedge.exe', product: 'Microsoft Edge', path: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe' };
+  const windows = [];
+  const operations = [];
+  const command = async args => {
+    operations.push(args[0]);
+    if (args[0] === 'list-windows') return windows.map(window => ({ ...window }));
+    if (args[0] === 'launch') {
+      assert.equal(args[1], entry.path);
+      const window = { id: 'w-edge', pid: 18, process_instance: 'edge', app_name: 'Microsoft Edge', title: '', visible: true, accessible: true, is_focused: false };
+      windows.push(window);
+      return { window: { ...window } };
+    }
+    if (args[0] === 'focus-window') {
+      const window = windows.find(item => item.id === args[args.indexOf('--window-id') + 1]);
+      window.is_focused = true;
+      return { done: true };
+    }
+    assert.fail('unexpected native action: ' + args[0]);
+  };
+  const result = await launchOnly({ app: 'Edge', command, resolveApp: async () => entry, checkAccess: async () => {} });
+  assert.deepEqual(result, { outcome: 'control verified', evidence: 'app', reply: 'The requested app is open.' });
+  assert.equal(operations.filter(operation => operation === 'launch').length, 1);
+  assert.deepEqual(operations.filter(operation => !['list-windows', 'launch', 'focus-window'].includes(operation)), []);
+});
+
+test('launchOnly verifies an already focused app and refuses duplicate windows', async () => {
+  const appWindow = { id: 'w-edge', pid: 18, process_instance: 'edge', app_name: 'Microsoft Edge', title: '', visible: true, accessible: true, is_focused: true };
+  const existingOps = [];
+  const existing = await launchOnly({ app: 'Edge', command: async args => {
+    existingOps.push(args[0]);
+    if (args[0] === 'list-windows') return [{ ...appWindow }];
+    assert.fail('unexpected action for the focused app: ' + args[0]);
+  }, resolveApp: async () => assert.fail('installed-app lookup is unnecessary'), checkAccess: async () => {} });
+  assert.equal(existing.reply, 'The requested app is already open.');
+  assert.deepEqual(existingOps, ['list-windows', 'list-windows']);
+
+  let launches = 0;
+  const duplicate = { ...appWindow, id: 'w-edge-2', title: 'Second window' };
+  await assert.rejects(launchOnly({ app: 'Edge', command: async args => {
+    if (args[0] === 'list-windows') return [{ ...appWindow }, { ...duplicate }];
+    if (args[0] === 'launch') launches++;
+    assert.fail('unexpected action for duplicate windows: ' + args[0]);
+  }, resolveApp: async () => assert.fail('installed-app lookup is unnecessary'), checkAccess: async () => {} }), /Ambiguous/);
+  assert.equal(launches, 0);
+});
+
+test('Mac app lookup verifies metadata, trusted bundle root and Gatekeeper with mocked commands', async () => {
+  const path = '/Applications/Microsoft Edge.app';
+  const calls = [];
+  const execute = async (exe, args) => {
+    calls.push([exe, args]);
+    if (exe === '/usr/bin/mdfind') return { stdout: args[args.indexOf('-onlyin') + 1] === '/Applications' ? path + '\0' : '' };
+    if (exe === '/usr/bin/mdls' && args.includes('kMDItemDisplayName')) return { stdout: 'Microsoft Edge\n' };
+    if (exe === '/usr/bin/mdls' && args.includes('kMDItemCFBundleIdentifier')) return { stdout: 'com.microsoft.edgemac\n' };
+    if (exe === '/usr/bin/osascript') { assert.ok(args.at(-1).includes('URLForApplicationWithBundleIdentifier')); return { stdout: path + '\n' }; }
+    if (exe === '/usr/sbin/spctl') return { stdout: 'accepted\n' };
+    assert.fail('unexpected lookup command: ' + exe);
+  };
+  const app = await registeredMacApp('Edge', undefined, { execute, realpath: async value => value });
+  assert.deepEqual(app, { name: 'Microsoft Edge', product: 'Microsoft Edge', bundleId: 'com.microsoft.edgemac', path });
+  assert.ok(calls.some(([exe]) => exe === '/usr/sbin/spctl'));
+  assert.ok(calls.filter(([exe]) => exe === '/usr/bin/mdfind').every(([, args]) => args.some(value => String(value).includes('kMDItemContentType'))));
+});
+
+test('Mac app lookup rejects untrusted and out-of-root bundles', async () => {
+  const path = '/Applications/Microsoft Edge.app';
+  const makeExecute = appPath => async (exe, args) => {
+    if (exe === '/usr/bin/mdfind') return { stdout: args[args.indexOf('-onlyin') + 1] === '/Applications' ? appPath + '\0' : '' };
+    if (exe === '/usr/bin/mdls' && args.includes('kMDItemDisplayName')) return { stdout: 'Microsoft Edge\n' };
+    if (exe === '/usr/bin/mdls' && args.includes('kMDItemCFBundleIdentifier')) return { stdout: 'com.microsoft.edgemac\n' };
+    if (exe === '/usr/bin/osascript') return { stdout: path + '\n' };
+    if (exe === '/usr/sbin/spctl') throw Object.assign(Error('rejected'), { code: 3 });
+    assert.fail('unexpected lookup command: ' + exe);
+  };
+  const untrusted = await registeredMacApp('Edge', undefined, { execute: makeExecute(path), realpath: async value => value });
+  assert.equal(untrusted, null);
+  const escaped = await registeredMacApp('Edge', undefined, { execute: makeExecute(path), realpath: async () => '/Users/test/Downloads/Microsoft Edge.app' });
+  assert.equal(escaped, null);
+});
+
+test('validDraft accepts normalized text through 12,000 UTF-16 units and rejects malformed or unsafe text', () => {
+  assert.equal(validDraft('שלום\r\nline\t  '), true);
+  assert.equal(validDraft('a'.repeat(12000)), true);
+  assert.equal(validDraft(('a\r\n').repeat(4000)), true);
+  assert.equal(validDraft(('a\r\n').repeat(4001)), false);
+  assert.equal(validDraft('a'.repeat(12001)), false);
+  assert.equal(validDraft(''), false);
+  assert.equal(validDraft('left\u202eright'), false);
+  assert.equal(validDraft('bad\u0001text'), false);
+  assert.equal(validDraft('\ud800'), false);
+});
+
+test('structured drafts keep the body out of observations and verify exact insertion', async () => {
+  const body = 'שלום, עולם\nsecond line\t  \n';
+  const task = 'Draft in the empty editor';
+  const f = fixture({ app: 'Editor', task, fieldName: 'Composer' });
+  const executor = createFreefallExecution({ app: 'Editor', task, draftBody: body, command: f.command });
+  const { controls } = await executor.observe();
+  assert.equal(controls[0].literal, 'draft');
+  assert.ok(!JSON.stringify(controls).includes(body));
+  await executor.execute({ action: 'type', id: controls[0].id, text: 'draft' });
+  assert.equal(f.value, body + '\n');
+  assert.deepEqual(f.native.filter(call => call.args[0] === 'set-value').map(call => call.input), [body]);
+  assert.equal(executor.result.outcome, 'text verified');
+  assert.equal(f.sends, 0);
+});
+
+test('structured 12,000-unit drafts verify through the bounded native readback', async () => {
+  const body = 'x'.repeat(12000);
+  const task = 'Draft in the empty editor';
+  const f = fixture({ app: 'Editor', task, fieldName: 'Composer' });
+  const executor = createFreefallExecution({ app: 'Editor', task, draftBody: body, command: f.command });
+  const { controls } = await executor.observe();
+  assert.ok(!JSON.stringify(controls).includes(body));
+  await executor.execute({ action: 'type', id: controls[0].id, text: 'draft' });
+  assert.equal(f.value, body + '\n');
+  assert.equal(executor.result.outcome, 'text verified');
+});
+
+test('structured drafts use existing exact chat navigation and never substitute body text', async () => {
+  const body = 'The literal body is private to the host.';
+  const task = 'Draft in Message in Design';
+  const f = fixture({ app: 'T3 Code', task, chats: ['Previous', 'Design'] });
+  const executor = createFreefallExecution({ app: 'T3 Code', task, draftBody: body, command: f.command });
+  const first = await executor.observe();
+  assert.deepEqual(first.controls.map(control => control.name), ['Design, No project']);
+  assert.ok(!JSON.stringify(first).includes(body));
+  await executor.execute({ action: 'click', id: first.controls[0].id });
+  const next = await executor.observe();
+  assert.deepEqual(next.controls.map(control => control.name), ['Message Design']);
+  assert.ok(!JSON.stringify(next).includes(body));
+  await executor.execute({ action: 'type', id: next.controls[0].id, text: 'draft' });
+  assert.equal(f.value, body + '\n');
+  assert.equal(f.sends, 0);
+});
+
+test('structured draft rejects invalid body before native access and keeps legacy limits', async () => {
+  const f = fixture({ app: 'Editor', task: 'Draft in the empty editor', fieldName: 'Composer' });
+  assert.throws(() => createFreefallExecution({ app: 'Editor', task: 'Draft in the empty editor', draftBody: 'x'.repeat(12001), command: f.command }), /Invalid text/);
+  const executor = createFreefallExecution({ app: 'Editor', task: 'Type "hello" into Composer', command: f.command });
+  const { controls } = await executor.observe();
+  await assert.rejects(executor.execute({ action: 'type', id: controls[0].id, text: 'line one\nline two' }), /Invalid text/);
+  assert.ok(!f.native.some(call => call.args[0] === 'set-value'));
 });

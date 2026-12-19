@@ -6,3 +6,8 @@ main{background:#161619f5;border:1px solid #ffffff38;border-radius:26px;padding:
 i{width:2px;height:calc(3px + var(--level,0)*11px);background:#fff;border-radius:2px}i:nth-child(3){height:calc(8px + var(--level,0)*16px)}i:first-child,i:last-child{height:calc(2px + var(--level,0)*5px)}
 button{app-region:no-drag;cursor:pointer;border:none;color:#eee;background:#ffffff0e;border-radius:16px;padding:7px 13px;font:500 12px system-ui}
 button:hover,button:focus-visible{background:#ffffff28}#cancel{color:#ffd897}[data-state="error"] strong{color:#ffb9ae}
+#result{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:8px;margin-top:9px;padding:8px 6px 8px 12px;background:#ffffff0a;border-radius:16px;app-region:no-drag}
+#result[hidden]{display:none}#result-text{margin:0;max-height:96px;overflow:auto;font-size:12px;line-height:1.4;color:#e4e6ea;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;cursor:text}
+.result-actions{display:flex;gap:4px}.result-actions button{padding:5px 11px;color:#9ce7cf}#dismiss{color:#c6c6ca;padding:5px 9px}
+
+#heard:not(:empty){display:block;max-width:210px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#c9c9ce;font-size:11px}

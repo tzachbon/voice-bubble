@@ -1,6 +1,6 @@
 'use strict';
 const {randomUUID}=require('node:crypto');
-const {validApp}=require('./freefall-execution');
+const {validApp,appMatches}=require('./freefall-execution');
 
 const verifiedOutcomes = new Set(['task complete','text verified','control verified','note saved','playing verified','pause verified']);
 const knownOutcomes = new Set([
@@ -28,6 +28,7 @@ function outcomeFor(job,result) {
 function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{},describe}) {
   const active=new Map(), waiting=[], finished=new Map(), requests=new Map(), listeners=new Set();
   let last=null,screen=null,closed=false;
+  const answers=new Map();
   const info=({id,mode,status})=>({id,mode,status});
   function emit(event) {
     for (const fn of listeners) { try { fn(event); } catch { /* UI detachment cannot stop work. */ } }
@@ -37,22 +38,41 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
       ['partial','draft retained'].includes(outcome)?'partial':'unknown';
     last={...info(job),outcome};
     finished.set(job.id,last);
-    if (finished.size>100) finished.delete(finished.keys().next().value);
+    if (finished.size>100) {
+      const oldest=finished.keys().next().value;
+      finished.delete(oldest);
+      answers.delete(oldest);
+    }
+    if (findings) answers.set(job.id,findings);
     if (findings) screen={id:job.id,text:findings};
     metric('goal finished',Date.now()-job.created);
-    emit({...last,brief:job.brief,findings,goal:job.goal});
+    emit({...last,brief:job.brief,findings,goal:job.goal,draftId:job.draftId,early:job.early});
   }
   function pump() {
     if (closed || !current()) return;
     for (const lane of new Set([worker,read].filter(Boolean))) {
       if (active.has(lane)) continue;
-      const index=waiting.findIndex(job=>job.lane===lane);
+      const index=waiting.findIndex(job=>job.lane===lane && (!job.after || finished.has(job.after)));
       if (index<0) continue;
       const job=waiting.splice(index,1)[0];
       active.set(lane,job);
       job.status='active';
-      emit(info(job));
+      emit({...info(job),draftId:job.draftId,early:job.early});
       setImmediate(async()=>{
+        // A trusted launch can arrive after a named read is accepted but
+        // before its first native call. Reorder once, never replay a call.
+        if (job.brief && !job.after && !job.stopped && !closed && job.app) {
+          const opening=[...active.values(),...waiting].find(other=>other.early && appMatches(other.app,job.app));
+          if (opening) {
+            active.delete(lane);
+            job.after=opening.id;
+            job.status='queued';
+            waiting.unshift(job);
+            emit(info(job));
+            pump();
+            return;
+          }
+        }
         let outcome='unverified',findings;
         const timer=setTimeout(()=>stop(job),timeout);
         timer.unref();
@@ -68,7 +88,7 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
               Object.assign(job,{app,goal,subject});
             }
             const {app,goal,subject}=job;
-            const result=await lane.request(lane.token,{id,mode,task,app,goal,subject,brief,delegated:true,detailed:true});
+            const result=await lane.request(lane.token,{id,mode,task,app,goal,subject,brief,delegated:true,detailed:true,...(job.draftId && {draftId:job.draftId}),...(job.early && {early:true})});
             if (!job.stopped && current() && !closed) {
               outcome=outcomeFor(job,result);
               if (brief && outcome==='task complete' && typeof result.reply==='string')
@@ -100,13 +120,16 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
     const raw=!!describe && input.raw===true && !brief;
     const problem=validate(raw?{task,app:'Desktop'}:input);
     if (problem) return {ok:false,text:problem};
+    if (input.after && !finished.has(input.after) && !waiting.some(j=>j.id===input.after) &&
+        ![...active.values()].some(j=>j.id===input.after)) return {ok:false,text:'The preceding task is no longer available.'};
     if (waiting.length>=8) return {ok:false,text:'The task queue is full. No action taken.'};
     const id=randomUUID().replaceAll('-','');
-    const job={id,task,app,goal,subject,brief,raw,mode:brief?'view':'act',lane:brief && read || worker,
+    const job={id,task,app,goal,subject,brief,raw,draftId:input.draftId,early:input.early,after:input.after,mode:brief?'view':'act',lane:brief && read || worker,
       status:'queued',created:Date.now()};
     if (brief) screen=null;
     waiting.push(job);
     pump();
+    if (job.status==='queued') emit({...info(job),draftId:job.draftId,early:job.early});
     const receipt={ok:true,id,text:'Desktop task '+(job.status==='active'?'started':'queued')+'. ID: '+id+'. Return now. Results will arrive automatically.'};
     if (requestId) {
       requests.set(requestId,receipt);
@@ -124,6 +147,7 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
     const i=waiting.findIndex(job=>job.id===id);
     if (i>=0) {
       finish(waiting.splice(i,1)[0],'cancelled');
+      pump();
       return {ok:true,text:'Queued task cancelled.'};
     }
     const job=[...active.values()].find(a=>a.id===id);
@@ -134,7 +158,7 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
   function update(id,input) {
     const job=waiting.find(j=>j.id===id)||[...active.values()].find(j=>j.id===id);
     if (!job||job.stopped) return {ok:false,text:'This task is no longer editable.'};
-    const next={task:input.task,app:input.app,goal:input.goal,subject:input.subject,brief:job.brief};
+    const next={task:input.task,app:input.app,goal:input.goal,subject:input.subject,brief:job.brief,draftId:input.draftId,early:false,after:undefined};
     const problem=validate(next);
     if (problem) return {ok:false,text:problem};
     if (job.started) {
@@ -145,9 +169,10 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
     return {ok:true,text:'Task updated.'};
   }
   function status(id) {
-    const running=[...active.values()].map(info);
-    return {active:running.find(j=>j.id===id)||running[0]||null,running,queued:waiting.map(info),
-      last:id?finished.get(id)??null:last,screen:screen && (!id||id===screen.id)?screen.text:null};
+    const matches=job=>!id||job.id===id;
+    const running=[...active.values()].filter(matches).map(info);
+    return {active:running[0]||null,running,queued:waiting.filter(matches).map(info),
+      last:id?finished.get(id)??null:last,screen:id?answers.get(id)??null:screen?.text??null};
   }
   function close() {
     closed=true;
@@ -155,6 +180,7 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
     for (const job of active.values()) stop(job);
     for (const job of active.values()) emit({...info(job),outcome:'unverified'});
     listeners.clear();
+    answers.clear();
     for (const lane of new Set([worker,read])) lane?.end?.();
     screen=null;
   }
@@ -163,7 +189,13 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
     if (item) item.delivery='failed';
   }
   return {submit,status,cancel,update,close,deliveryFailed,
-    forgetScreen(id){if(screen?.id===id)screen=null;},
+    suspendSensitive(){
+      for (const job of [...waiting,...active.values()]) {
+        if (job.brief || job.draftId || job.early) cancel(job.id);
+      }
+    },
+    forgetScreen(id){if(!id) answers.clear(); else answers.delete(id); if(!id||screen?.id===id)screen=null;},
+    pending(){return [...active.values(),...waiting].map(j=>({...info(j),draftId:j.draftId,early:j.early}));},
     listen(fn){listeners.add(fn);return ()=>listeners.delete(fn);}};
 }
 module.exports={orchestrator,goals,outcomeFor};
