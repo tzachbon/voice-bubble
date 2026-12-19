@@ -398,3 +398,42 @@ test('a document change during the last snapshot blocks the write', async () => 
   await assert.rejects(executor.execute({action:'type',id:controls[0].id,text:'hello'}),/Window changed/);
   assert.ok(!f.native.some(c=>c.args[0]==='set-value'));
 });
+
+test('only the full destination is available when editor names overlap', async () => {
+  const task = 'Type "hello" into Message Design in Editor';
+  const f = fixture({app:'Editor',task,fieldName:'Message Design'});
+  const executor = createFreefallExecution({app:'Editor',task,command:async (...args)=>{
+    const data = await f.command(...args);
+    if (data?.tree) Object.assign(data.tree.children[2],{name:'Message',value:''});
+    return data;
+  }});
+  const {controls} = await executor.observe();
+  assert.deepEqual(controls.map(c=>c.name),['Message Design']);
+  assert.deepEqual(await executor.execute({action:'type',id:controls[0].id,text:'hello'}),{done:true});
+  assert.equal(f.value,'hello\n');
+  assert.equal(f.sends,0);
+});
+
+test('a missing full label cannot fall back to its prefix', async () => {
+  const task = 'Type "hello" into Message Design in Editor';
+  const f = fixture({app:'Editor',task,fieldName:'Message'});
+  const executor = createFreefallExecution({app:'Editor',task,command:f.command});
+  await assert.rejects(executor.observe(), /Field unavailable/);
+  assert.ok(!f.native.some(call=>call.args[0]==='set-value'));
+});
+
+test('a newly appearing exact editor cannot redirect a draft planned for a chat alias', async () => {
+  const task = 'Type "hello" into Design in Editor';
+  for (const appearance of [2,3]) {
+    const f = fixture({app:'Editor',task,fieldName:'Message Design'});
+    let reads = 0;
+    const executor = createFreefallExecution({app:'Editor',task,command:async (...args)=>{
+      const data = await f.command(...args);
+      if (data?.tree && ++reads >= appearance) Object.assign(data.tree.children[2],{name:'Design',value:''});
+      return data;
+    }});
+    const {controls} = await executor.observe();
+    await assert.rejects(executor.execute({action:'type',id:controls[0].id,text:'hello'}), /Field unavailable|Window changed/);
+    assert.ok(!f.native.some(call=>call.args[0]==='set-value'));
+  }
+});

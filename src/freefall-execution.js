@@ -101,9 +101,9 @@ function parseDraft(task) {
     if (!/^(?:in|into|at|to)\b/i.test(after) && (after || !trailing)) throw Error('Invalid text');
     const literal = quoted[1] ?? quoted[2];
     if (!literal.trim()) throw Error('Invalid text');
-    return {literal, destination:prefix + ' ' + after, navigate};
+    return {literal, destination:prefix + ' ' + after, field:after || task.slice(0,verb.index), navigate};
   }
-  if (trailing && !navigate) return {literal:rest, destination:prefix};
+  if (trailing && !navigate) return {literal:rest, destination:prefix, field:task.slice(0,verb.index)};
   // Prefer the explicit "into" delimiter. Never authorize just a prefix of
   // an ambiguous unquoted payload.
   const delimiters = [...rest.matchAll(/(?<=\s)(into|in|at)\b/gi)];
@@ -111,12 +111,13 @@ function parseDraft(task) {
   if (explicit.length > 1 || (!explicit.length && delimiters.length > 1)) throw Error('Invalid text');
   const split = explicit[0] || delimiters[0];
   if (!split) return none;
-  return {literal:rest.slice(0,split.index).trim(), destination:prefix + ' ' + rest.slice(split.index), navigate};
+  const field = rest.slice(split.index);
+  return {literal:rest.slice(0,split.index).trim(), destination:prefix + ' ' + field, field, navigate};
 }
 
 function createFreefallExecution({ app, task, signal, command, checkAccess = async () => {}, current = () => true }) {
   if (!validApp(app) || typeof command !== 'function') throw Error('No such window');
-  const {literal, destination, navigate} = parseDraft(task);
+  const {literal, destination, field, navigate} = parseDraft(task);
   let target;
   let openedChat;
   let postClick;
@@ -170,17 +171,33 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
     return items;
   }
 
+  // Resolve the user's field before planning. A shorter label occurring in
+  // the instruction is not permission to write to that other editor.
+  function draftEditor(items) {
+    const editors = items.filter(editable);
+    if (openedChat) return unique(editors, item => words(item.name) === words('Message ' + openedChat));
+    const suffix = ' in ' + words(app);
+    let label = words(field).replace(/^(?:in|into|at|to) /, '');
+    if (label.endsWith(suffix)) label = label.slice(0, -suffix.length);
+    const plain = label.replace(/^the /, '').replace(/ (?:field|input|text box)$/, '');
+    for (const name of [label, plain, 'message ' + plain]) {
+      const matches = editors.filter(item => words(item.name) === name);
+      if (matches.length > 1) throw Error('Destination unclear');
+      if (matches.length) return matches[0];
+    }
+    throw Error('Field unavailable');
+  }
+
   async function observe() {
     // Reuse the verified chat readback for planning only. Each action still
     // resolves a new native reference in freshControl before dispatch.
     const items = postClick ?? await readFresh();
     postClick = undefined;
     const isT3 = t3App.test(appName(app));
-    const relevant = items.filter(item => {
-      if (openedChat) return editable(item) && words(item.name) === words('Message ' + openedChat);
+    const relevant = literal && (!navigate || openedChat) ? [draftEditor(items)] : items.filter(item => {
       const namedEditor = editable(item) && editorMentioned(destination, item.name);
       const namedChat = navigation(item, isT3) && containsPhrase(destination, chatName(item, isT3));
-      if (literal) return navigate ? namedChat : namedEditor;
+      if (literal) return namedChat;
       return namedEditor || namedChat;
     });
     latest = new Map();
@@ -237,10 +254,9 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
         /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(text)) throw Error('Invalid text');
     if (!editable(observed) || !observed.actions.includes('SetValue') || !editorMentioned(destination, observed.name)) throw Error('Field unavailable');
     const { items, item } = await freshControl(observed);
-    unique(items, candidate => editable(candidate) && words(candidate.name) === words(item.name));
-    if (!empty(item.value)) throw Error('Field unavailable');
+    if (draftEditor(items) !== item || !empty(item.value)) throw Error('Field unavailable');
     // Recheck the field after window validation and use the newest reference.
-    const final = unique(await readControls(), candidate => editable(candidate) && words(candidate.name) === words(item.name));
+    const final = draftEditor(await readControls());
     if (!sameControl(item, final) || !sameState(item, final)) throw Error('Window changed');
     await findTarget();
     await native(['set-value', final.ref, '--stdin'], text);
