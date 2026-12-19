@@ -265,7 +265,8 @@ test('Freefall rejects partial quoted text and missing or mismatched apps before
   await assert.rejects(executor.execute({ action: 'type', id: field.id, text: 'open notebook' }), /Invalid text/);
   assert.equal(f.native.some(call => call.args[0] === 'set-value'), false);
   assert.throws(() => createFreefallExecution({ app: '', task, signal: signal(), command: f.command }), /No such window/);
-  const wrongApp = createFreefallExecution({ app: 'Notes', task, signal: signal(), command: f.command });
+  const wrongApp = createFreefallExecution({ app: 'Notes', task, signal: signal(), command: f.command,
+    resolveApp: async () => null });
   await assert.rejects(wrongApp.observe(), /No such window/);
 });
 
