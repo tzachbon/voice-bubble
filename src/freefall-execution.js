@@ -11,14 +11,6 @@ const appName = value => String(value || '').normalize('NFKC').trim().replace(/\
 const editable = item => editorRole.test(item.role) && !item.readonly && !item.disabled && !item.protected;
 const empty = value => ['', '\n', '\r\n'].includes(value);
 const cleanValue = value => String(value ?? '').replace(/\r?\n$/, '');
-const containsPhrase = (text, phrase) => {
-  const task = ' ' + words(text) + ' ';
-  const name = words(phrase);
-  return !!name && task.includes(' ' + name + ' ');
-};
-const editorMentioned = (task, name) => containsPhrase(task, name) ||
-  (/^message\s+/i.test(name) && containsPhrase(task, name.replace(/^message\s+/i, '')));
-
 function validApp(value) {
   return typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 120 &&
     !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(value) && !blocked.test(value);
@@ -84,7 +76,7 @@ function hasComposer(items, name) {
 function parseDraft(task) {
   const quotes = /"([^"\r\n]*)"|“([^”\r\n]*)”/gu;
   const masked = task.replace(quotes, text => ' '.repeat(text.length));
-  const none = {literal:'',destination:task};
+  const none = {literal:'', destination:task};
   if (/\bput (?:the )?cursor\b/i.test(masked)) return none;
   const verb = /\b(?:type|draft|write|enter|fill|insert|put)\b/i.exec(masked);
   if (!verb) return none;
@@ -94,16 +86,17 @@ function parseDraft(task) {
     (!/^(?:in|into|at)\b/i.test(before) || /(?:\b(?:and|then)|[,;.])$/i.test(before));
   const rest = task.slice(start).trimStart().replace(/^:\s*/, '');
   const quoted = /^(?:"([^"]*)"|“([^”]*)”)/u.exec(rest);
-  const prefix = task.slice(0,start);
+  const prefix = task.slice(0,verb.index).trim();
+  const destination = navigate ? prefix.replace(/(?:\b(?:and|then)|[,;.\s])+$/i, '').trim() : '';
   const trailing = /\b(?:in|into|at)\b/i.test(masked.slice(0,verb.index));
   if (quoted) {
     const after = rest.slice(quoted[0].length).trimStart();
     if (!/^(?:in|into|at|to)\b/i.test(after) && (after || !trailing)) throw Error('Invalid text');
     const literal = quoted[1] ?? quoted[2];
     if (!literal.trim()) throw Error('Invalid text');
-    return {literal, destination:prefix + ' ' + after, field:after || task.slice(0,verb.index), navigate};
+    return {literal, destination, field:after || prefix, navigate};
   }
-  if (trailing && !navigate) return {literal:rest, destination:prefix, field:task.slice(0,verb.index)};
+  if (trailing && !navigate) return {literal:rest, destination, field:prefix};
   // Prefer the explicit "into" delimiter. Never authorize just a prefix of
   // an ambiguous unquoted payload.
   const delimiters = [...rest.matchAll(/(?<=\s)(into|in|at)\b/gi)];
@@ -112,7 +105,7 @@ function parseDraft(task) {
   const split = explicit[0] || delimiters[0];
   if (!split) return none;
   const field = rest.slice(split.index);
-  return {literal:rest.slice(0,split.index).trim(), destination:prefix + ' ' + field, field, navigate};
+  return {literal:rest.slice(0,split.index).trim(), destination, field, navigate};
 }
 
 function createFreefallExecution({ app, task, signal, command, checkAccess = async () => {}, current = () => true }) {
@@ -171,21 +164,41 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
     return items;
   }
 
-  // Resolve the user's field before planning. A shorter label occurring in
-  // the instruction is not permission to write to that other editor.
-  function draftEditor(items) {
-    const editors = items.filter(editable);
-    if (openedChat) return unique(editors, item => words(item.name) === words('Message ' + openedChat));
+  // Bind the complete target label before planning and on each fresh read.
+  // Quoted names are literal. Never let the planner choose a substring.
+  const isT3 = t3App.test(appName(app));
+  const focus = /^(?:please\s+)?(?:focus(?: on)?|put the cursor in|place the cursor in|move the caret to)\s+(.+)$/i.exec(destination);
+  const chatRequest = destination.replace(/^(?:please\s+)?(?:switch(?: to)?|navigate to|go to|open|select|click(?: on)?)\s+/i, '')
+    .replace(/[.!?]\s+do not click send[.!?]?$/i, '');
+  const fieldRequest = field ? field.replace(/^(?:in|into|at|to)\s+/i, '') : focus?.[1];
+
+  function resolveTarget(items, chat) {
+    const request = chat ? chatRequest : fieldRequest;
+    if (!request) throw Error('Destination unclear');
+    const candidates = items.filter(item => chat ? navigation(item, isT3) : editable(item));
+    const labelOf = item => words(chat ? chatName(item, isT3) : item.name);
+    const quoted = /^(?:the\s+)?(?:"([^"]+)"|“([^”]+)”)/i.exec(request);
+    if (quoted) return unique(candidates, item => labelOf(item) === words(quoted[1] || quoted[2]));
     const suffix = ' in ' + words(app);
-    let label = words(field).replace(/^(?:in|into|at|to) /, '');
-    if (label.endsWith(suffix)) label = label.slice(0, -suffix.length);
-    const plain = label.replace(/^the /, '').replace(/ (?:field|input|text box)$/, '');
-    for (const name of [label, plain, 'message ' + plain]) {
-      const matches = editors.filter(item => words(item.name) === name);
+    let label = words(request);
+    if (label.endsWith(suffix)) {
+      if (candidates.some(item => labelOf(item) === label)) throw Error('Destination unclear');
+      label = label.slice(0, -suffix.length);
+    }
+    const plain = label.replace(/^the /, '').replace(chat ? / (?:chat|thread|conversation)$/ : / (?:field|input|text box)$/, '');
+    const names = chat ? [label, plain] : [label, plain, 'message ' + plain];
+    for (const name of names) {
+      const matches = candidates.filter(item => labelOf(item) === name);
       if (matches.length > 1) throw Error('Destination unclear');
       if (matches.length) return matches[0];
     }
-    throw Error('Field unavailable');
+    throw Error(chat ? 'No controls' : 'Field unavailable');
+  }
+
+  function requestedEditor(items) {
+    const selected = resolveTarget(items, false);
+    if (openedChat && words(selected.name) !== words('Message ' + openedChat)) throw Error('Destination unclear');
+    return selected;
   }
 
   async function observe() {
@@ -193,24 +206,13 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
     // resolves a new native reference in freshControl before dispatch.
     const items = postClick ?? await readFresh();
     postClick = undefined;
-    const isT3 = t3App.test(appName(app));
-    const relevant = literal && (!navigate || openedChat) ? [draftEditor(items)] : items.filter(item => {
-      const namedEditor = editable(item) && editorMentioned(destination, item.name);
-      const namedChat = navigation(item, isT3) && containsPhrase(destination, chatName(item, isT3));
-      if (literal) return namedChat;
-      return namedEditor || namedChat;
-    });
-    latest = new Map();
-    const controls = relevant.slice(0, 50).map(item => {
-      if (!Number.isSafeInteger(nextId)) throw Error('Step limit');
-      const id = nextId++;
-      latest.set(id, item);
-      const operation = !editable(item) ? 'press' : literal ? 'type' : 'focus';
-      const draft = operation === 'type' ? literal : '';
-      return { id, operation, literal:draft, role: item.role, name: item.name, value: editable(item) && empty(item.value) ? '' : editable(item) ? '[non-empty]' : '', group: item.group };
-    });
-    if (!controls.length) throw Error('No controls');
-    return { controls };
+    const chat = literal ? navigate && !openedChat : !focus;
+    const item = chat ? resolveTarget(items, true) : requestedEditor(items);
+    const id = nextId++;
+    latest = new Map([[id, item]]);
+    const operation = chat ? 'press' : literal ? 'type' : 'focus';
+    return {controls:[{id, operation, literal:operation === 'type' ? literal : '',
+      role:item.role, name:item.name, value:!chat && !empty(item.value) ? '[non-empty]' : '', group:item.group}]};
   }
 
   async function freshControl(observed) {
@@ -228,12 +230,11 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
 
   async function executeClick(observed) {
     if (forbiddenAction.test(observed.name)) throw Error('Manual action');
-    const isT3 = t3App.test(appName(app));
     if (!navigation(observed, isT3) || !observed.actions.includes('Click')) throw Error('Unknown control');
     const title = chatName(observed, isT3);
-    if (!containsPhrase(destination, title) || forbiddenAction.test(title)) throw Error('Unknown control');
+    if (forbiddenAction.test(title)) throw Error('Unknown control');
     const { items, item } = await freshControl(observed);
-    unique(items, candidate => navigation(candidate, isT3) && words(chatName(candidate, isT3)) === words(title));
+    if (resolveTarget(items, true) !== item) throw Error('Window changed');
     const open = hasComposer(items, title) || item.selected;
     if (!open) await native(['click', item.ref]);
     const after = await readFresh(open ? undefined : 'navigation');
@@ -252,11 +253,11 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
   async function executeText(observed, text) {
     if (typeof text !== 'string' || !text.trim() || text.length > 2000 || literal !== text ||
         /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(text)) throw Error('Invalid text');
-    if (!editable(observed) || !observed.actions.includes('SetValue') || !editorMentioned(destination, observed.name)) throw Error('Field unavailable');
+    if (!editable(observed) || !observed.actions.includes('SetValue')) throw Error('Field unavailable');
     const { items, item } = await freshControl(observed);
-    if (draftEditor(items) !== item || !empty(item.value)) throw Error('Field unavailable');
+    if (requestedEditor(items) !== item || !empty(item.value)) throw Error('Field unavailable');
     // Recheck the field after window validation and use the newest reference.
-    const final = draftEditor(await readControls());
+    const final = requestedEditor(await readControls());
     if (!sameControl(item, final) || !sameState(item, final)) throw Error('Window changed');
     await findTarget();
     await native(['set-value', final.ref, '--stdin'], text);
@@ -270,9 +271,9 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
   async function executeFocus(observed) {
     const unquoted = String(task).replace(/"[^"\r\n]*"|“[^”\r\n]*”/gu, ' ');
     if (!/\b(?:focus|put the cursor|place the cursor|move the caret)\b/i.test(unquoted) || literal ||
-        !editable(observed) || !editorMentioned(destination, observed.name) || !observed.actions.includes('SetFocus')) throw Error('Unknown control');
+        !editable(observed) || !observed.actions.includes('SetFocus')) throw Error('Unknown control');
     const { items, item } = await freshControl(observed);
-    unique(items, candidate => editable(candidate) && words(candidate.name) === words(item.name));
+    if (requestedEditor(items) !== item) throw Error('Window changed');
     if (!item.focused) await native(['focus', item.ref]);
     const after = await readFresh();
     const fields = after.filter(candidate => editable(candidate) && words(candidate.name) === words(item.name));
@@ -298,4 +299,4 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
   return { observe, execute, get result() { return result; } };
 }
 
-module.exports = { createFreefallExecution, validApp, containsPhrase };
+module.exports = { createFreefallExecution, validApp };

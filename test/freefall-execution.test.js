@@ -3,7 +3,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createFreefallExecution } = require('../src/freefall-execution');
 
-function fixture({ app = 'T3 Code (Nightly)', task = '', fieldName, fieldValue = '\n', duplicate = false, dirty = false } = {}) {
+function fixture({ app = 'T3 Code (Nightly)', task = '', fieldName, fieldValue = '\n', duplicate = false, dirty = false,
+  chats = ['Previous', 'Chief-of-Staff Orchestrator'] } = {}) {
   const target = { id: 'w-42', pid: 22, process_instance: 'fixture', app_name: app + '.exe', title: 'Fixture', visible: true, accessible: true };
   const decoy = app === 'Editor' ? 'T3 Code.exe' : 'Editor.exe';
   const windows = [target, { id: 'w-77', pid: 23, process_instance: 'other', app_name: decoy, title: 'Other', visible: true, accessible: true }];
@@ -25,9 +26,9 @@ function fixture({ app = 'T3 Code (Nightly)', task = '', fieldName, fieldValue =
       refs.set(ref, { ...descriptor, element });
       return { ...descriptor, ref_id: ref };
     };
-    const navigation = ['Previous, No project', 'Chief-of-Staff Orchestrator, No project'].map((name, index) => {
-      const chat = name.split(', ')[0];
-      return add({ role: 'button', name, available_actions: ['Click'], states: activeChat === chat ? ['selected'] : [] }, { kind: 'chat', chat });
+    const navigation = chats.map(chat => {
+      const row = app === 'Editor' ? {role:'listitem',name:chat} : {role:'button',name:chat + ', No project'};
+      return add({ ...row, available_actions: ['Click'], states: activeChat === chat ? ['selected'] : [] }, { kind: 'chat', chat });
     });
     const children = [
       add({ role: 'group', name: 'Threads', children: navigation }, { kind: 'group' }),
@@ -420,6 +421,53 @@ test('a missing full label cannot fall back to its prefix', async () => {
   const executor = createFreefallExecution({app:'Editor',task,command:f.command});
   await assert.rejects(executor.observe(), /Field unavailable/);
   assert.ok(!f.native.some(call=>call.args[0]==='set-value'));
+});
+
+test('a literal field name ending in the app name is not shortened', async () => {
+  const f = fixture({app:'Editor',fieldName:'Message in Editor'});
+  const command = async (...args)=>{
+    const data = await f.command(...args);
+    if (data?.tree) Object.assign(data.tree.children[2],{name:'Message',value:''});
+    return data;
+  };
+  const executor = createFreefallExecution({app:'Editor',task:'Type "hello" into "Message in Editor"',command});
+  const {controls} = await executor.observe();
+  assert.deepEqual(controls.map(c=>c.name),['Message in Editor']);
+  const ambiguous = createFreefallExecution({app:'Editor',task:'Type "hello" into Message in Editor',command});
+  await assert.rejects(ambiguous.observe(), /Destination unclear/);
+});
+
+test('a compound draft can navigate only to the full conversation name', async () => {
+  const task = 'Switch to Design Review and type "hello" into Message Design Review in Editor';
+  const f = fixture({app:'Editor',task,chats:['Design','Design Review']});
+  const executor = createFreefallExecution({app:'Editor',task,command:f.command});
+  const first = await executor.observe();
+  assert.deepEqual(first.controls.map(c=>c.name),['Design Review']);
+  await executor.execute({action:'click',id:first.controls[0].id});
+  assert.equal(f.currentFieldName,'Message Design Review');
+  const next = await executor.observe();
+  assert.deepEqual(next.controls.map(c=>c.name),['Message Design Review']);
+  await executor.execute({action:'type',id:next.controls[0].id,text:'hello'});
+  assert.equal(f.value,'hello\n');
+  assert.equal(f.sends,0);
+});
+
+test('navigation stops when only a shorter conversation exists', async () => {
+  const task = 'Switch to Design Review and type "hello" into Message Design Review in Editor';
+  const f = fixture({app:'Editor',task,chats:['Design']});
+  const executor = createFreefallExecution({app:'Editor',task,command:f.command});
+  await assert.rejects(executor.observe(), /No controls/);
+  assert.ok(!f.native.some(c=>['click','set-value'].includes(c.args[0])));
+});
+
+test('a chat switch cannot override an explicitly different draft destination', async () => {
+  const task = 'Switch to Design and type "hello" into Message Design Review in Editor';
+  const f = fixture({app:'Editor',task,chats:['Design']});
+  const executor = createFreefallExecution({app:'Editor',task,command:f.command});
+  const {controls} = await executor.observe();
+  await executor.execute({action:'click',id:controls[0].id});
+  await assert.rejects(executor.observe(), /Field unavailable|Destination unclear/);
+  assert.ok(!f.native.some(c=>c.args[0]==='set-value'));
 });
 
 test('a newly appearing exact editor cannot redirect a draft planned for a chat alias', async () => {
