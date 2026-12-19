@@ -17,9 +17,9 @@ async function player({url,goal,subject,probe,expected}) {
   const pause=goal==='pause';
   const identified=()=>wanted==='current' || matches(title()) ||
     (goal!=='play' && matches(document.title));
-  if (expected && (source!==expected.source || initial!==expected.title || media.paused)) return 'changed';
+  if (expected && (source!==expected.source || initial!==expected.title || media.paused!==expected.paused)) return 'changed';
   if (!identified()) return 'player unavailable';
-  if (probe) return media.paused ? 'player unavailable' : {source,title:initial};
+  if (probe) return {source,title:initial,paused:media.paused};
   const same=()=>location.href===url && players().length===1 && players()[0]===media &&
     source===media.currentSrc && initial===title() && identified() && !media.ended;
   try {
@@ -83,15 +83,19 @@ async function playback(reader,req,guard,progress,signal) {
     }
     let tab=tabs[0],expected;
     if (tabs.length>1) {
+      const matches=[];
       for (const candidate of tabs) {
         const match=await evaluatePlayer(candidate,true);
         if (match==='player unavailable') continue;
-        if (expected || typeof match?.source!=='string' || !match.source || typeof match.title!=='string')
+        if (typeof match?.source!=='string' || !match.source || typeof match.title!=='string' || typeof match.paused!=='boolean')
           throw Error('Ambiguous tab');
-        tab=candidate;
-        expected={source:match.source,title:match.title};
+        matches.push({tab:candidate,expected:{source:match.source,title:match.title,paused:match.paused}});
       }
-      if (!expected) throw Error('No player');
+      if (!matches.length) throw Error('No player');
+      // A sole paused player still needs readback, never a toggle.
+      const choices=matches.length===1?matches:matches.filter(m=>!m.expected.paused);
+      if (choices.length!==1) throw Error('Ambiguous tab');
+      ({tab,expected}=choices[0]);
     }
     const result=await evaluatePlayer(tab,false,expected);
     if (result==='player unavailable') throw Error('No player');

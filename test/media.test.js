@@ -36,13 +36,17 @@ test('pause resolves a unique playing tab without guessing, replaying or touchin
     const result=playback(reader,{app,goal,subject},async()=>{},()=>{},controller.signal);
     if(expected)await assert.rejects(result,expected);
     else assert.equal((await result).outcome,'pause verified');
-    assert.deepEqual(writes,expected?[]:[states.indexOf('playing')]);
+    assert.deepEqual(writes,expected||!states.includes('playing')?[]:[states.indexOf('playing')]);
     return visits;
   }
   await run(['paused','playing','empty']);
   await run(['playing','paused'],{subject:'Episode 0'});
   await run(['playing','playing'],{expected:/Ambiguous/});
-  await run(['paused','empty'],{expected:/No player/});
+  await run(['paused','empty']);
+  await run(['empty','paused'],{change:t=>t.player.paused=false,expected:/changed/i});
+  await run(['empty','empty'],{expected:/No player/});
+  await run(['paused','paused'],{expected:/Ambiguous/});
+  await run(['paused','paused','playing']);
   await run(['playing','fail'],{expected:/Tool unavailable/});
   await run(['playing','abort'],{expected:/abort/i});
   await run(['playing','paused'],{change:t=>t.player.currentSrc='blob:new',expected:/changed/i});
