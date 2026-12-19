@@ -53,7 +53,7 @@ function codexAnswer(offer, signal, tools = {}, launch = spawn, executable = cod
     } catch { resolve({error:unavailable}); return; }
     let threadId, closed = false, accepted = false, sdp, ready = false, nextAppendId = 8;
     const seen = new Set();
-    const appendIds = new Set();
+    const appendIds = new Map();
     async function toolCall(id, params) {
       const args = params?.arguments;
       let result = {success:false,contentItems:[{type:'inputText',text:'This request is unavailable. No action taken.'}]};
@@ -83,12 +83,12 @@ function codexAnswer(offer, signal, tools = {}, launch = spawn, executable = cod
     function send(method,params,id) {
       if (child.stdin.writable) child.stdin.write(JSON.stringify({method,params,id})+'\n');
     }
-    tools.setAppendText?.((text,speak=false)=>{
+    tools.setAppendText?.((text,speak=false,onFailure)=>{
       if (closed || !ready || signal.aborted || !threadId || !child.stdin.writable || typeof text !== 'string' || !text.trim() ||
           // 480 characters of findings can double in size when quoted as JSON.
           text.length > (speak ? 1024 : 600) || appendIds.size >= 100) return false;
       const id=nextAppendId++;
-      appendIds.add(id);
+      appendIds.set(id,onFailure);
       try {
         if (speak) send('thread/realtime/appendSpeech',{threadId,text},id);
         else send('thread/realtime/appendText',{threadId,role:'assistant',text},id);
@@ -122,7 +122,12 @@ function codexAnswer(offer, signal, tools = {}, launch = spawn, executable = cod
       let msg;
       try { msg = JSON.parse(line); } catch { return stop(); }
       const {id,method,params,result,error} = msg || {};
-      if (!method && id != null && appendIds.delete(id)) return;
+      if (!method && id != null && appendIds.has(id)) {
+        const failed = appendIds.get(id);
+        appendIds.delete(id);
+        if (error) failed?.();
+        return;
+      }
       if (method === 'item/tool/call' && id != null && ready) return void toolCall(id,params);
       if (error || (method && id != null)) return stop();
       if (method) {

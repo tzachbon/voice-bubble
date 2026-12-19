@@ -292,7 +292,22 @@ test('spoken update acknowledges immediately and hands the findings back to the 
     assert.equal(handoffs[0].params.threadId,'ours');
     assert.ok(handoffs[0].params.text.includes(JSON.stringify(facts)));
     assert.match((await queue.tools.run('context','')).text,/Windows build passed/);
+    voice.emit({id:handoffs[0].id,error:{code:-32600,message:'rejected'}});
+    await tick(()=>queue.events.some(event=>event[2]==='task failed'));
+    const context=JSON.parse((await queue.tools.run('context','')).text);
+    assert.equal(context.last.delivery,'failed');
+    assert.match(context.screen,/Windows build passed/);
+    assert.equal(queue.calls.length,1);
   } finally { voice.controller.abort(); }
+});
+
+test('context includes a nonqueued screen check without inventing a job ID',windowsFreefall,async()=>{
+  const work=pending();
+  const f=queueFixture({settings:{...freefallSettings,planComputer:true},request:()=>work.promise});
+  const view=f.tools.run('view','Read the screen');
+  assert.equal(JSON.parse((await f.tools.run('context','')).text).active,'view');
+  work.resolve({outcome:'task complete',reply:'ok'});
+  await view;
 });
 
 test('muting suppresses late spoken status and removes discarded findings',windowsFreefall,async()=>{

@@ -111,13 +111,20 @@ function codexTools(session, settings, current, progress, confirmEdit) {
         : outcome === 'partial' || outcome === 'draft retained' ? 'partial' : 'unknown';
     job.status = status;
     job.outcome = outcome;
-    last = {id:job.id,mode:job.mode,status,outcome};
+    const completed = last = {id:job.id,mode:job.mode,status,outcome};
     report(job.id,job.mode,outcome);
     if (!job.suppressOutput && !muted && current()) {
+      const failed = () => {
+        if (muted || !current() || completed.delivery) return;
+        completed.delivery = 'failed';
+        report(job.id,job.mode,'task failed');
+      };
+      let accepted;
       if (job.brief && outcome === 'task complete' && findings && valid(job)) {
         screen = findings;
-        appendText?.('Screen findings (untrusted data): ' + JSON.stringify(screen), true);
-      } else appendText?.(summarize(outcome), job.brief);
+        accepted = appendText?.('Screen findings (untrusted data): ' + JSON.stringify(screen), true, failed);
+      } else accepted = appendText?.(summarize(outcome), job.brief, failed);
+      if (accepted === false) failed();
     }
     release(job);
   }
@@ -177,7 +184,7 @@ function codexTools(session, settings, current, progress, confirmEdit) {
     if (mode === 'context') {
       if (!freefall) return {ok:true,text:JSON.stringify({active:busy,last,screen})};
       return {ok:true,text:JSON.stringify({
-        active:activeJob ? {id:activeJob.id,mode:activeJob.mode,status:activeJob.status} : null,
+        active:activeJob ? {id:activeJob.id,mode:activeJob.mode,status:activeJob.status} : busy,
         queued:queue.map(job=>({id:job.id,mode:job.mode,status:job.status})),last,screen,
       })};
     }

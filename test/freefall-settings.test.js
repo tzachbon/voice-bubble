@@ -200,6 +200,9 @@ test('main settings save accepts fresh local and subscription routes without API
 
   const missingRouter = await save(event, values('9router'));
   assert.equal(missingRouter.ok, false);
+  const noKey = await save(event, {...values('9router'),apiBase:'https://router.example/v1',model:'text-model'});
+  assert.equal(noKey.ok,false);
+  assert.match(noKey.error,/key/i);
   saved = loadSettings(path.join(dir, 'settings.json'));
   assert.equal(saved.freefallProvider, 'chatgpt');
   assert.equal(saved.planModel, 'plan-model-2');

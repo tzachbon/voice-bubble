@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createFreefallExecution } = require('../src/freefall-execution');
 
-function fixture({ app = 'T3 Code (Nightly)', task = '', fieldName, fieldValue = '\n', duplicate = false } = {}) {
+function fixture({ app = 'T3 Code (Nightly)', task = '', fieldName, fieldValue = '\n', duplicate = false, dirty = false } = {}) {
   const target = { id: 'w-42', pid: 22, process_instance: 'fixture', app_name: app + '.exe', title: 'Fixture', visible: true, accessible: true };
   const decoy = app === 'Editor' ? 'T3 Code.exe' : 'Editor.exe';
   const windows = [target, { id: 'w-77', pid: 23, process_instance: 'other', app_name: decoy, title: 'Other', visible: true, accessible: true }];
@@ -56,6 +56,7 @@ function fixture({ app = 'T3 Code (Nightly)', task = '', fieldName, fieldValue =
       sends++;
     } else if (args[0] === 'set-value' && item.element.kind === 'field') {
       value = input + '\n';
+      if (dirty) target.title = '*' + target.title;
     } else if (args[0] === 'focus' && item.element.kind === 'field') {
       focused = true;
     } else {
@@ -330,7 +331,8 @@ test('a different document in the same window cannot receive a pending draft', a
 });
 
 test('a draft can repeat the destination name without hiding the destination', async () => {
-  for (const task of ['Type "Design" into Message Design in Editor', 'In Message Design type Design',
+  for (const task of ['Type "Design" into Message Design in Editor', 'Type "Design" into "Message Design" in Editor',
+    'In Message Design type Design',
     'Type Design into Message Design']) {
     const f = fixture({app:'Editor',task,fieldName:'Message Design'});
     const executor = createFreefallExecution({app:'Editor',task,command:f.command});
@@ -338,4 +340,39 @@ test('a draft can repeat the destination name without hiding the destination', a
     assert.deepEqual(await executor.execute({action:'type',id:controls[0].id,text:'Design'}),{done:true});
     assert.equal(f.value, 'Design\n');
   }
+});
+
+test('unquoted dictation preserves prepositions and dirty markers are verified after writing', async () => {
+  const task = 'Type meet in Paris into Composer';
+  const f = fixture({task,fieldName:'Composer',dirty:true});
+  const executor = createFreefallExecution({app:'T3 Code',task,command:f.command});
+  const {controls} = await executor.observe();
+  assert.equal(controls[0].literal, 'meet in Paris');
+  assert.deepEqual(await executor.execute({action:'type',id:controls[0].id,text:'meet in Paris'}),{done:true});
+  assert.equal(f.target.title,'*Fixture');
+});
+
+test('cursor placement cannot type, and compound jobs cannot draft before navigation', async () => {
+  for (const [task,operation] of [['Put the cursor in Composer','focus'],['Put "the cursor" in Composer','type'],
+    ['Switch to Chief-of-Staff Orchestrator and type "hello" into Composer','press']]) {
+    const f = fixture({task,fieldName:'Composer'});
+    const executor = createFreefallExecution({app:'T3 Code',task,command:f.command});
+    const {controls} = await executor.observe();
+    assert.deepEqual(controls.map(c=>c.operation),[operation]);
+    if (operation==='focus') assert.deepEqual(await executor.execute({action:'focus',id:controls[0].id}),{done:true});
+  }
+});
+
+test('a draft stops if the user typed during the final window identity check', async () => {
+  const task = 'Type "hello" into Composer';
+  const f = fixture({task,fieldName:'Composer'});
+  let snapshots = 0;
+  const executor = createFreefallExecution({app:'T3 Code',task,command:async (...args)=>{
+    const data=await f.command(...args);
+    if (data?.tree && ++snapshots===3) data.tree.children[1].value='user input';
+    return data;
+  }});
+  const {controls} = await executor.observe();
+  await assert.rejects(executor.execute({action:'type',id:controls[0].id,text:'hello'}));
+  assert.ok(!f.native.some(call=>call.args[0]==='set-value'));
 });

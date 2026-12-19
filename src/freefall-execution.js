@@ -84,20 +84,31 @@ function hasComposer(items, name) {
 function parseDraft(task) {
   const quotes = /"([^"\r\n]*)"|“([^”\r\n]*)”/gu;
   const masked = task.replace(quotes, text => ' '.repeat(text.length));
-  const candidates = [...task.matchAll(quotes)].filter(match =>
-    /\b(?:type|draft|write|enter|fill|insert|put)\b[^.!?]*$/i.test(masked.slice(0, match.index)) &&
-    /^\s*(?:in|into|at|to)\b/i.test(masked.slice(match.index + match[0].length)));
-  if (candidates.length > 1) throw Error('Invalid text');
-  if (candidates.length) {
-    const [match] = candidates;
-    return {literal:match[1] ?? match[2], destination:masked};
+  const none = {literal:'',destination:task};
+  if (/\bput (?:the )?cursor\b/i.test(masked)) return none;
+  const verb = /\b(?:type|draft|write|enter|fill|insert|put)\b/i.exec(masked);
+  if (!verb) return none;
+  const start = verb.index + verb[0].length;
+  const rest = task.slice(start).trimStart().replace(/^:\s*/, '');
+  const quoted = /^(?:"([^"]*)"|“([^”]*)”)/u.exec(rest);
+  const prefix = task.slice(0,start);
+  const trailing = /\b(?:in|into|at)\b/i.test(masked.slice(0,verb.index));
+  if (quoted) {
+    const after = rest.slice(quoted[0].length).trimStart();
+    if (!/^(?:in|into|at|to)\b/i.test(after) && (after || !trailing)) throw Error('Invalid text');
+    const literal = quoted[1] ?? quoted[2];
+    if (!literal.trim()) throw Error('Invalid text');
+    return {literal, destination:prefix + ' ' + after};
   }
-  const action = '(?:type|draft|write|enter|fill|insert|put)';
-  const match = new RegExp('\\b' + action + '\\s+(.+?)\\s+\\b(?:in|into|at)\\s+(?:the\\s+)?(.+)$', 'di').exec(masked)
-    || new RegExp('\\b(?:in|into|at)\\s+(?:the\\s+)?.+?\\s+\\b' + action + '\\s+(.+)$', 'di').exec(masked);
-  if (!match) return {literal:'', destination:task};
-  const [start,end] = match.indices[1];
-  return {literal:task.slice(start,end).trim(), destination:task.slice(0,start) + ' ' + task.slice(end)};
+  if (trailing) return {literal:rest, destination:prefix};
+  // Prefer the explicit "into" delimiter. Never authorize just a prefix of
+  // an ambiguous unquoted payload.
+  const delimiters = [...rest.matchAll(/(?<=\s)(into|in|at)\b/gi)];
+  const explicit = delimiters.filter(m => m[1].toLowerCase() === 'into');
+  if (explicit.length > 1 || (!explicit.length && delimiters.length > 1)) throw Error('Invalid text');
+  const split = explicit[0] || delimiters[0];
+  if (!split) return none;
+  return {literal:rest.slice(0,split.index).trim(), destination:prefix + ' ' + rest.slice(split.index)};
 }
 
 function createFreefallExecution({ app, task, signal, command, checkAccess = async () => {}, current = () => true }) {
@@ -123,28 +134,36 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
     return value;
   }
 
-  async function findTarget(afterNavigation = false) {
+  async function findTarget(change) {
     const windows = await native(['list-windows']);
     if (!Array.isArray(windows)) throw Error('No such window');
     const matches = windows.filter(window => safeWindow(window, app));
     if (matches.length > 1) throw Error('Ambiguous target');
     if (!matches.length) throw Error('No such window');
     if (target && !sameWindow(target, matches[0])) throw Error('Window changed');
-    if (target && !afterNavigation && target.title !== matches[0].title) throw Error('Window changed');
-    if (!target || afterNavigation) target = { ...matches[0] };
+    if (target && target.title !== matches[0].title && change !== 'navigation') {
+      const dirty = change === 'write' && target.title && matches[0].title === '*' + target.title;
+      if (!dirty) throw Error('Window changed');
+    }
+    target = { ...matches[0] };
     return matches[0];
   }
 
-  async function readFresh(afterNavigation = false) {
-    await findTarget(afterNavigation);
+  async function readControls() {
     // Request the actual tree even when Electron activation guidance is inconclusive.
     // A missing or partial tree still stops the task.
     const snapshot = await native(['snapshot', '--window-id', target.id, '-i', '--compact', '--force-electron-a11y']);
     if (!snapshot?.tree || snapshot.complete === false) throw Error('No controls');
     const items = collect(snapshot.tree);
-    await findTarget();
     if (openedChat && !hasComposer(items, openedChat)) throw Error('Window changed');
     if (!items.length) throw Error('No controls');
+    return items;
+  }
+
+  async function readFresh(change) {
+    await findTarget(change);
+    const items = await readControls();
+    await findTarget();
     return items;
   }
 
@@ -154,16 +173,12 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
     const items = postClick ?? await readFresh();
     postClick = undefined;
     const isT3 = t3App.test(appName(app));
+    const mustNavigate = literal && /\b(?:switch|navigate|go to|open)\b/i.test(destination);
     const relevant = items.filter(item => {
       if (openedChat) return editable(item) && words(item.name) === words('Message ' + openedChat);
       const namedEditor = editable(item) && editorMentioned(destination, item.name);
       const namedChat = navigation(item, isT3) && containsPhrase(destination, chatName(item, isT3));
-      return namedEditor || namedChat;
-    });
-    const navFirst = /\b(?:switch|navigate|go to|open)\b/i.test(String(task).replace(/["“][^"”]*["”]/gu, ' '));
-    relevant.sort((a, b) => {
-      const aNav = navigation(a, isT3), bNav = navigation(b, isT3);
-      return aNav === bNav ? 0 : (aNav === navFirst ? -1 : 1);
+      return mustNavigate ? namedChat : namedEditor || namedChat;
     });
     latest = new Map();
     const controls = relevant.slice(0, 50).map(item => {
@@ -201,7 +216,7 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
     unique(items, candidate => navigation(candidate, isT3) && words(chatName(candidate, isT3)) === words(title));
     const open = hasComposer(items, title) || item.selected;
     if (!open) await native(['click', item.ref]);
-    const after = await readFresh(!open);
+    const after = await readFresh(open ? undefined : 'navigation');
     const opened = hasComposer(after, title) || after.some(candidate => navigation(candidate, isT3) &&
       words(chatName(candidate, isT3)) === words(title) && candidate.selected);
     if (!opened) throw Error('Unverified');
@@ -221,8 +236,11 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
     const { items, item } = await freshControl(observed);
     unique(items, candidate => editable(candidate) && words(candidate.name) === words(item.name));
     if (!empty(item.value)) throw Error('Field unavailable');
-    await native(['set-value', item.ref, '--stdin'], text);
-    const after = await readFresh();
+    // Recheck the field after window validation and use the newest reference.
+    const final = unique(await readControls(), candidate => editable(candidate) && words(candidate.name) === words(item.name));
+    if (!sameControl(item, final) || !sameState(item, final)) throw Error('Window changed');
+    await native(['set-value', final.ref, '--stdin'], text);
+    const after = await readFresh('write');
     const fields = after.filter(candidate => editable(candidate) && words(candidate.name) === words(item.name));
     if (fields.length !== 1 || cleanValue(fields[0].value) !== text) throw Error('Unverified');
     result = { outcome: 'text verified', reply: 'I verified the text in the field. It is unsent.' };

@@ -496,6 +496,10 @@ ipcMain.handle('settings:save', async (e, values) => {
     const providerValues = freefallRequested && ['ollama', 'chatgpt'].includes(selectedFreefallProvider)
       ? { ...values, computer: false } : values;
     agent = provider(settings, providerValues, require('electron').safeStorage);
+    if (freefallRequested && selectedFreefallProvider === '9router' &&
+        (!agent.apiBase || !agent.model || !agent.encryptedKey)) {
+      return {ok:false,error:'Set the 9Router endpoint, model and API key under Reasoning.'};
+    }
   } catch {
     return { ok: false, error: 'Check Reasoning → OpenAI-compatible API. Use HTTPS or localhost, a model ID and a valid key.' };
   }
