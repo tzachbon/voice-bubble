@@ -250,4 +250,4 @@ async function runAgent(req, { ask, capture, command, approve, signal, delegated
   throw Error('Step limit');
 }
 
-module.exports = { complete, runAgent, endpoint, desktop, checkGames, validRequest };
+module.exports = { complete, runAgent, endpoint, desktop, checkGames, validRequest, controls };

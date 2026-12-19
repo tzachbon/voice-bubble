@@ -160,6 +160,16 @@
       </section>
       <div id="provider" hidden>
         <label class="login"><input id="computer" type="checkbox"> Enable the on-device agent</label>
+        <div id="freefallOptions" hidden>
+          <label for="freefallProvider">Freefall planner</label>
+          <select id="freefallProvider" aria-describedby="freefallHint">
+            <option value="">Off</option>
+            <option value="ollama">Local Ollama · Qwen</option>
+            <option value="chatgpt">ChatGPT subscription</option>
+            <option value="9router">9Router</option>
+          </select>
+          <p class="hint" id="freefallHint">Off by default. Choose one provider. Failed routes do not switch providers.</p>
+        </div>
         <label class="login"><input id="handsFree" type="checkbox"> Hands-free access (screen only by default on live voices)</label>
         <label class="login" id="routineLabel" hidden><input id="routineActions" type="checkbox"> Focus fields, switch chats and type unsent drafts hands-free</label>
         <label id="gamesLabel" class="login" hidden><input id="allowDuringGames" type="checkbox"> Allow screen access and app control during games</label>

@@ -19,7 +19,14 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Stage embedded Freefall runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/stage-freefall.ps1
       - run: npm test
       - run: npx electron-builder --dir --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+      - name: Verify the packaged worker without desktop access
+        if: runner.os == 'Windows'
+        run: node scripts/smoke-freefall.js dist/win-unpacked/resources

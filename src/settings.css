@@ -254,6 +254,11 @@ textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; 
 .sources button[aria-pressed=true] { background:#303030; color:white; box-shadow:0 1px 3px #0006,inset 0 0 0 1px #ffffff10; }
 #configureModels { margin-top:16px; font-weight:550; text-decoration:underline; text-underline-offset:3px; }
 #provider { margin-top:14px; }
+#freefallOptions { margin: 11px 0 12px; }
+#freefallOptions label { display: block; margin-bottom: 4px; font-weight: 550; }
+#freefallProvider { width: 100%; min-height: 34px; padding: 6px 9px; color: inherit; background: #151515; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+#freefallProvider:disabled { opacity: .6; }
+#freefallHint { margin: 3px 0 0; font-size: 12px; color: var(--subtle); }
 #reasoning h2 { margin:0; font-size:16px; font-weight:600; }
 #reasoning .hint { margin-top:5px; font-size:12px; color:var(--subtle); }
 #reasoning .login { margin-top:14px; }

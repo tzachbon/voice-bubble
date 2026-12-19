@@ -1,0 +1,487 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createFreefallExecution } = require('../src/freefall-execution');
+
+function fixture({ app = 'T3 Code (Nightly)', task = '', fieldName, fieldValue = '\n', duplicate = false, dirty = false,
+  chats = ['Previous', 'Chief-of-Staff Orchestrator'] } = {}) {
+  const target = { id: 'w-42', pid: 22, process_instance: 'fixture', app_name: app + '.exe', title: 'Fixture', visible: true, accessible: true };
+  const decoy = app === 'Editor' ? 'T3 Code.exe' : 'Editor.exe';
+  const windows = [target, { id: 'w-77', pid: 23, process_instance: 'other', app_name: decoy, title: 'Other', visible: true, accessible: true }];
+  if (duplicate) windows.push({ ...target, id: 'w-43', title: 'Second window' });
+  let activeChat = 'Previous';
+  let currentFieldName = fieldName || 'Message Previous';
+  let value = fieldValue;
+  let focused = false;
+  let generation = 0;
+  let refs = new Map();
+  const native = [];
+  let sends = 0;
+
+  const snapshot = () => {
+    generation++;
+    refs = new Map();
+    const add = (descriptor, element) => {
+      const ref = '@s' + generation + ':e' + refs.size;
+      refs.set(ref, { ...descriptor, element });
+      return { ...descriptor, ref_id: ref };
+    };
+    const navigation = chats.map(chat => {
+      const row = app === 'Editor' ? {role:'listitem',name:chat} : {role:'button',name:chat + ', No project'};
+      return add({ ...row, available_actions: ['Click'], states: activeChat === chat ? ['selected'] : [] }, { kind: 'chat', chat });
+    });
+    const children = [
+      add({ role: 'group', name: 'Threads', children: navigation }, { kind: 'group' }),
+      add({ role: 'textbox', name: currentFieldName, value, available_actions: ['SetValue', 'TypeText', 'SetFocus'], states: focused ? ['focused'] : [] }, { kind: 'field' }),
+      add({ role: 'textbox', name: 'Private notes', value: 'synthetic unrelated content', available_actions: ['SetValue', 'TypeText', 'SetFocus'], states: [] }, { kind: 'other field' }),
+      add({ role: 'button', name: 'Send', available_actions: ['Click'] }, { kind: 'send' }),
+    ];
+    return { complete: true, tree: { role: 'window', name: 'Fixture', children } };
+  };
+
+  const command = async (args, input) => {
+    native.push({ args: [...args], input });
+    if (args[0] === 'list-windows') return windows.map(window => ({ ...window }));
+    if (args[0] === 'snapshot') {
+      assert.equal(args[args.indexOf('--window-id') + 1], target.id);
+      return snapshot();
+    }
+    const item = refs.get(args[1]);
+    assert.ok(item, 'native action must use a ref from the fresh snapshot');
+    if (args[0] === 'click' && item.element.kind === 'chat') {
+      activeChat = item.element.chat;
+      target.title = activeChat;
+      currentFieldName = 'Message ' + activeChat;
+      value = '\n';
+    } else if (args[0] === 'click' && item.element.kind === 'send') {
+      sends++;
+    } else if (args[0] === 'set-value' && item.element.kind === 'field') {
+      value = input + '\n';
+      if (dirty) target.title = '*' + target.title;
+    } else if (args[0] === 'focus' && item.element.kind === 'field') {
+      focused = true;
+    } else {
+      assert.fail('unexpected native action: ' + args[0]);
+    }
+    return { done: true };
+  };
+
+  return { target, windows, native, command, get sends() { return sends; }, get value() { return value; }, get currentFieldName() { return currentFieldName; }, task };
+}
+
+const signal = () => new AbortController().signal;
+
+test('Freefall chat navigation uses the requested app and verifies the named chat', async () => {
+  const task = 'Switch to the Chief-of-Staff Orchestrator chat in T3 Code (Nightly)';
+  const f = fixture({ task });
+  const executor = createFreefallExecution({ app: 'T3 Code (Nightly)', task, signal: signal(), command: f.command,
+    checkAccess: async () => {}, current: () => true });
+
+  const observation = await executor.observe();
+  const chat = observation.controls.find(control => control.name.startsWith('Chief-of-Staff'));
+  assert.ok(chat);
+  assert.equal(observation.controls.some(control => control.name === 'Send' || control.name === 'Private notes'), false);
+  assert.deepEqual(await executor.execute({ action: 'click', id: chat.id }), { done: true });
+  assert.equal(executor.result.outcome, 'control verified');
+  assert.equal(f.currentFieldName, 'Message Chief-of-Staff Orchestrator');
+  assert.equal(f.sends, 0);
+  assert.ok(f.native.some(call => call.args[0] === 'click'));
+  const snapshots = f.native.filter(call => call.args[0] === 'snapshot');
+  assert.ok(snapshots.length > 0);
+  assert.ok(snapshots.every(call => call.args.includes(f.target.id) && call.args.includes('--force-electron-a11y')));
+});
+
+test('Freefall resolves the explicit T3 Code app to one visible nightly process', async () => {
+  const task = 'Switch to the Chief-of-Staff Orchestrator chat in T3 Code';
+  const f = fixture({ task });
+  const executor = createFreefallExecution({ app: 'T3 Code', task, signal: signal(), command: f.command,
+    checkAccess: async () => {}, current: () => true });
+  const observation = await executor.observe();
+  const chat = observation.controls.find(control => control.name.startsWith('Chief-of-Staff'));
+  assert.ok(chat);
+  assert.deepEqual(await executor.execute({ action: 'click', id: chat.id }), { done: true });
+  assert.equal(executor.result.outcome, 'control verified');
+  assert.equal(f.sends, 0);
+});
+
+test('Freefall types only exact requested text into a named empty field and reads it back', async () => {
+  const task = 'Type "open notebook" in the Control computer field in Editor';
+  const f = fixture({ app: 'Editor', task, fieldName: 'Control computer' });
+  const executor = createFreefallExecution({ app: 'Editor', task, signal: signal(), command: f.command,
+    checkAccess: async () => {}, current: () => true });
+
+  const observation = await executor.observe();
+  const field = observation.controls.find(control => control.name === 'Control computer');
+  assert.ok(field);
+  assert.equal(observation.controls.some(control => control.name === 'Private notes'), false);
+  assert.equal(field.value, '');
+  assert.deepEqual(await executor.execute({ action: 'type', id: field.id, text: 'open notebook' }), { done: true });
+  assert.deepEqual(executor.result, { outcome: 'text verified', reply: 'I verified the text in the field. It is unsent.' });
+  assert.deepEqual(f.native.filter(call => ['type', 'set-value'].includes(call.args[0])).map(call => [call.args[0], call.input]), [['set-value', 'open notebook']]);
+  assert.equal(f.value, 'open notebook\n');
+  assert.equal(f.sends, 0);
+});
+
+test('Freefall does not expose Send and rejects forged or unsupported commands before native dispatch', async () => {
+  const task = 'Switch to the Chief-of-Staff Orchestrator chat in T3 Code (Nightly). Do not click Send.';
+  const f = fixture({ task });
+  const executor = createFreefallExecution({ app: 'T3 Code (Nightly)', task, signal: signal(), command: f.command,
+    checkAccess: async () => {}, current: () => true });
+  const observation = await executor.observe();
+  const send = observation.controls.find(control => control.name === 'Send');
+  assert.equal(send, undefined);
+  const before = f.native.length;
+  await assert.rejects(executor.execute({ action: 'click', id: 500 }), /Unknown control/);
+  await assert.rejects(executor.execute({ action: 'press', id: 500, key: 'Enter' }), /Unknown control/);
+  assert.equal(f.native.slice(before).some(call => ['click', 'type', 'set-value', 'press'].includes(call.args[0])), false);
+  assert.equal(f.sends, 0);
+});
+
+test('Freefall stops on ambiguous or changed targets, non-empty fields, stale IDs and lost readback', async () => {
+  for (const scenario of ['ambiguous', 'changed target', 'non-empty', 'stale id', 'lost readback']) {
+    const task = 'Type "open notebook" in the Control computer field in Editor';
+    const f = fixture({ app: 'Editor', task, fieldName: 'Control computer', fieldValue: scenario === 'non-empty' ? 'existing\n' : '\n', duplicate: scenario === 'ambiguous' });
+    let current = true;
+    let checks = 0;
+    const checkAccess = async () => {
+      checks++;
+      if (scenario === 'changed target' && checks > 3) f.windows[0] = { ...f.target, id: 'w-99', pid: 99, process_instance: 'replacement' };
+    };
+    if (scenario === 'lost readback') {
+      const original = f.command;
+      f.command = async (args, input) => {
+        if (args[0] === 'set-value') {
+          f.native.push({ args: [...args], input });
+          return { done: true };
+        }
+        return original(args, input);
+      };
+    }
+    const executor = createFreefallExecution({ app: 'Editor', task, signal: signal(), command: f.command,
+      checkAccess, current: () => current });
+    let observation;
+    if (scenario !== 'ambiguous') observation = await executor.observe();
+    else await assert.rejects(executor.observe(), /Ambiguous target/);
+    if (scenario === 'ambiguous') {
+      assert.equal(f.native.filter(call => call.args[0] === 'set-value').length, 0);
+      continue;
+    }
+    if (scenario === 'stale id') {
+      const stale = observation.controls.find(control => control.name === 'Control computer');
+      observation = await executor.observe();
+      await assert.rejects(executor.execute({ action: 'type', id: stale.id, text: 'open notebook' }), /Unknown control/);
+    } else {
+      const field = observation.controls.find(control => control.name === 'Control computer');
+      await assert.rejects(executor.execute({ action: 'type', id: field.id, text: 'open notebook' }));
+    }
+    assert.equal(f.native.filter(call => call.args[0] === 'set-value').length, scenario === 'lost readback' ? 1 : 0);
+    assert.equal(f.sends, 0);
+  }
+});
+
+test('Freefall rechecks the game and session guard before every native call', async () => {
+  const task = 'Switch to the Chief-of-Staff Orchestrator chat in T3 Code (Nightly)';
+  const f = fixture({ task });
+  let allowed = true;
+  let checks = 0;
+  const executor = createFreefallExecution({ app: 'T3 Code (Nightly)', task, signal: signal(), command: f.command,
+    checkAccess: async () => { checks++; if (!allowed) throw Error('Gaming'); }, current: () => true });
+  const observation = await executor.observe();
+  allowed = false;
+  const chat = observation.controls.find(control => control.name.startsWith('Chief-of-Staff'));
+  await assert.rejects(executor.execute({ action: 'click', id: chat.id }), /Gaming/);
+  assert.ok(checks >= 2);
+  assert.equal(f.native.some(call => call.args[0] === 'click'), false);
+});
+
+test('Freefall honors focus-only requests without typing into the field', async () => {
+  const task = 'Focus the Control computer field in Editor';
+  const f = fixture({ app: 'Editor', task, fieldName: 'Control computer' });
+  const executor = createFreefallExecution({ app: 'Editor', task, signal: signal(), command: f.command,
+    checkAccess: async () => {}, current: () => true });
+  const first = await executor.observe();
+  const firstField = first.controls.find(control => control.name === 'Control computer');
+  await assert.rejects(executor.execute({ action: 'type', id: firstField.id, text: 'Control computer' }), /Invalid text/);
+  assert.equal(f.native.some(call => call.args[0] === 'set-value'), false);
+  const next = await executor.observe();
+  const field = next.controls.find(control => control.name === 'Control computer');
+  assert.deepEqual(await executor.execute({ action: 'focus', id: field.id }), { done: true });
+  assert.equal(executor.result.outcome, 'control verified');
+  assert.ok(f.native.some(call => call.args[0] === 'focus'));
+  assert.equal(f.native.some(call => call.args[0] === 'set-value'), false);
+});
+
+test('localAgent preflights the selected provider before starting the Freefall bridge', async t => {
+  if (process.platform !== 'win32') return t.skip('Freefall is Windows-only');
+  const { localAgent } = require('../src/device');
+  const task = 'Type "open notebook" in the Control computer field in Editor';
+  const f = fixture({ app: 'Editor', task, fieldName: 'Control computer' });
+  let started = 0;
+  const settings = { voice: 'codex', computer: true, freefallProvider: 'ollama', handsFree: true, routineActions: true, allowDuringGames: true };
+  const electron = { app: { isPackaged: false }, screen: { getDisplayMatching: () => ({}) },
+    dialog: { showMessageBox: async () => { throw Error('Unexpected dialog'); } }, safeStorage: {} };
+  const session = localAgent(electron, { getBounds: () => ({}) }, settings, () => true, {
+    command: f.command,
+    freefall: {
+      canRunFreefall: async () => true,
+      askFreefall: async ({ messages }) => { assert.deepEqual(messages, [{ role: 'user', content: 'synthetic' }]); return 'unused'; },
+      runFreefall: async ({ observe, execute, ask, onProgress }) => {
+        started++;
+        assert.equal(typeof onProgress, 'function');
+        const observation = await observe();
+        await ask([{ role: 'user', content: 'synthetic' }]);
+        const field = observation.controls.find(control => control.name === 'Control computer');
+        await execute({ action: 'type', id: field.id, text: 'open notebook' });
+        return { done: true };
+      },
+    },
+  });
+  const result = await session.request(session.token, { id: 'a'.repeat(32), mode: 'act', task, app: 'Editor', delegated: true, detailed: true });
+  assert.equal(started, 1);
+  assert.equal(result.outcome, 'text verified');
+  assert.equal(f.sends, 0);
+
+  let rejectedStarted = 0;
+  const unavailable = localAgent(electron, { getBounds: () => ({}) }, settings, () => true, {
+    command: f.command,
+    freefall: { canRunFreefall: async () => false, runFreefall: async () => { rejectedStarted++; }, askFreefall: async () => '' },
+  });
+  const rejected = await unavailable.request(unavailable.token, { id: 'b'.repeat(32), mode: 'act', task, app: 'Editor', delegated: true, detailed: true });
+  assert.equal(rejected.outcome, 'provider failed');
+  assert.equal(rejectedStarted, 0);
+  const before = f.native.length;
+  assert.equal(await unavailable.request(unavailable.token, { id: 'c'.repeat(32), mode: 'act', task, delegated: true, detailed: true }), 'Request unavailable.');
+  assert.equal(rejectedStarted, 0);
+  assert.equal(f.native.length, before);
+});
+
+test('Freefall rejects partial quoted text and missing or mismatched apps before dispatch', async () => {
+  const task = 'Type "open notebook safely" in the Control computer field in Editor';
+  const f = fixture({ app: 'Editor', task, fieldName: 'Control computer' });
+  const executor = createFreefallExecution({ app: 'Editor', task, signal: signal(), command: f.command,
+    checkAccess: async () => {}, current: () => true });
+  const observation = await executor.observe();
+  const field = observation.controls.find(control => control.name === 'Control computer');
+  await assert.rejects(executor.execute({ action: 'type', id: field.id, text: 'open notebook' }), /Invalid text/);
+  assert.equal(f.native.some(call => call.args[0] === 'set-value'), false);
+  assert.throws(() => createFreefallExecution({ app: '', task, signal: signal(), command: f.command }), /No such window/);
+  const wrongApp = createFreefallExecution({ app: 'Notes', task, signal: signal(), command: f.command });
+  await assert.rejects(wrongApp.observe(), /No such window/);
+});
+
+test('Freefall accepts an unquoted trailing draft only from the exact requested text', async () => {
+  const task = 'In the Control computer input type open notebook';
+  const f = fixture({ app: 'Editor', task, fieldName: 'Control computer' });
+  const executor = createFreefallExecution({ app: 'Editor', task, signal: signal(), command: f.command,
+    checkAccess: async () => {}, current: () => true });
+  const observation = await executor.observe();
+  const field = observation.controls.find(control => control.name === 'Control computer');
+  assert.ok(field);
+  assert.deepEqual(await executor.execute({ action: 'type', id: field.id, text: 'open notebook' }), { done: true });
+  assert.equal(executor.result.outcome, 'text verified');
+  assert.equal(f.value, 'open notebook\n');
+  assert.equal(f.sends, 0);
+});
+
+test('once a chat switch is verified, a compound goal offers only its draft field', async () => {
+  const task = 'Switch to the Chief-of-Staff Orchestrator chat and type "hello" into Message Chief-of-Staff Orchestrator in T3 Code';
+  const f = fixture({task});
+  const executor = createFreefallExecution({app:'T3 Code',task,signal:signal(),command:f.command});
+  const first = await executor.observe();
+  assert.deepEqual(await executor.execute({action:'click',id:first.controls[0].id}),{done:false});
+  const reads = f.native.length;
+  const next = await executor.observe();
+  assert.equal(f.native.length, reads, 'reuse the post-click readback for planning');
+  assert.deepEqual(next.controls.map(c=>c.name), ['Message Chief-of-Staff Orchestrator']);
+  assert.deepEqual(await executor.execute({action:'type',id:next.controls[0].id,text:'hello'}),{done:true});
+  const operations = f.native.slice(reads).map(c=>c.args[0]);
+  assert.ok(operations.includes('snapshot') && operations.indexOf('snapshot') < operations.indexOf('set-value'));
+  assert.equal(f.value, 'hello\n');
+  assert.equal(f.sends, 0);
+});
+
+
+test('dictated content cannot nominate a chat or a different field', async () => {
+  for (const task of ['Type "Chief-of-Staff Orchestrator and Private notes" into Control computer',
+    'In Control computer type Chief-of-Staff Orchestrator and Private notes']) {
+    const f = fixture({task, fieldName:'Control computer'});
+    const executor = createFreefallExecution({app:'T3 Code',task,command:f.command});
+    const {controls} = await executor.observe();
+    assert.deepEqual(controls.map(c=>c.name), ['Control computer']);
+  }
+});
+
+test('a missing value never counts as proof an editor is empty', async () => {
+  const task = 'Type "hello" into Control computer';
+  const f = fixture({task,fieldName:'Control computer',fieldValue:null});
+  const executor = createFreefallExecution({app:'T3 Code',task,command:f.command});
+  const {controls} = await executor.observe();
+  await assert.rejects(executor.execute({action:'type',id:controls[0].id,text:'hello'}), /Field unavailable/);
+  assert.ok(!f.native.some(call=>call.args[0]==='set-value'));
+});
+
+test('a different document in the same window cannot receive a pending draft', async () => {
+  const task = 'Type "hello" into Text editor';
+  const f = fixture({task,fieldName:'Text editor'});
+  f.target.title = 'Alice.txt';
+  const executor = createFreefallExecution({app:'T3 Code',task,command:f.command});
+  const {controls} = await executor.observe();
+  f.target.title = 'Bob.txt';
+  await assert.rejects(executor.execute({action:'type',id:controls[0].id,text:'hello'}), /Window changed/);
+  assert.ok(!f.native.some(call=>call.args[0]==='set-value'));
+});
+
+test('a draft can repeat the destination name without hiding the destination', async () => {
+  for (const task of ['Type "Design" into Message Design in Editor', 'Type "Design" into "Message Design" in Editor',
+    'In Message Design type Design',
+    'Type Design into Message Design']) {
+    const f = fixture({app:'Editor',task,fieldName:'Message Design'});
+    const executor = createFreefallExecution({app:'Editor',task,command:f.command});
+    const {controls} = await executor.observe();
+    assert.deepEqual(await executor.execute({action:'type',id:controls[0].id,text:'Design'}),{done:true});
+    assert.equal(f.value, 'Design\n');
+  }
+});
+
+test('unquoted dictation preserves prepositions and dirty markers are verified after writing', async () => {
+  const task = 'Type meet in Paris into Composer';
+  const f = fixture({task,fieldName:'Composer',dirty:true});
+  const executor = createFreefallExecution({app:'T3 Code',task,command:f.command});
+  const {controls} = await executor.observe();
+  assert.equal(controls[0].literal, 'meet in Paris');
+  assert.deepEqual(await executor.execute({action:'type',id:controls[0].id,text:'meet in Paris'}),{done:true});
+  assert.equal(f.target.title,'*Fixture');
+});
+
+test('cursor placement cannot type, and compound jobs cannot draft before navigation', async () => {
+  for (const [task,operation] of [['Put the cursor in Composer','focus'],['Put "the cursor" in Composer','type'],
+    ['Switch to Chief-of-Staff Orchestrator and type "hello" into Composer','press']]) {
+    const f = fixture({task,fieldName:'Composer'});
+    const executor = createFreefallExecution({app:'T3 Code',task,command:f.command});
+    const {controls} = await executor.observe();
+    assert.deepEqual(controls.map(c=>c.operation),[operation]);
+    if (operation==='focus') assert.deepEqual(await executor.execute({action:'focus',id:controls[0].id}),{done:true});
+  }
+});
+
+test('a draft stops if the user typed during the final window identity check', async () => {
+  const task = 'Type "hello" into Composer';
+  const f = fixture({task,fieldName:'Composer'});
+  let snapshots = 0;
+  const executor = createFreefallExecution({app:'T3 Code',task,command:async (...args)=>{
+    const data=await f.command(...args);
+    if (data?.tree && ++snapshots===3) data.tree.children[1].value='user input';
+    return data;
+  }});
+  const {controls} = await executor.observe();
+  await assert.rejects(executor.execute({action:'type',id:controls[0].id,text:'hello'}));
+  assert.ok(!f.native.some(call=>call.args[0]==='set-value'));
+});
+
+test('Open can be an editor name without being a navigation request', async () => {
+  for (const task of ['Type "hello" into Open','In Open type hello']) {
+    const f=fixture({task,fieldName:'Open'});
+    const executor=createFreefallExecution({app:'T3 Code',task,command:f.command});
+    assert.deepEqual((await executor.observe()).controls.map(c=>c.operation),['type']);
+  }
+});
+
+test('a document change during the last snapshot blocks the write', async () => {
+  const task='Type "hello" into Composer';
+  const f=fixture({task,fieldName:'Composer'});
+  let snapshots=0;
+  const executor=createFreefallExecution({app:'T3 Code',task,command:async (...args)=>{
+    const data=await f.command(...args);
+    if (data?.tree && ++snapshots===3) f.target.title='Different document';
+    return data;
+  }});
+  const {controls}=await executor.observe();
+  await assert.rejects(executor.execute({action:'type',id:controls[0].id,text:'hello'}),/Window changed/);
+  assert.ok(!f.native.some(c=>c.args[0]==='set-value'));
+});
+
+test('only the full destination is available when editor names overlap', async () => {
+  const task = 'Type "hello" into Message Design in Editor';
+  const f = fixture({app:'Editor',task,fieldName:'Message Design'});
+  const executor = createFreefallExecution({app:'Editor',task,command:async (...args)=>{
+    const data = await f.command(...args);
+    if (data?.tree) Object.assign(data.tree.children[2],{name:'Message',value:''});
+    return data;
+  }});
+  const {controls} = await executor.observe();
+  assert.deepEqual(controls.map(c=>c.name),['Message Design']);
+  assert.deepEqual(await executor.execute({action:'type',id:controls[0].id,text:'hello'}),{done:true});
+  assert.equal(f.value,'hello\n');
+  assert.equal(f.sends,0);
+});
+
+test('a missing full label cannot fall back to its prefix', async () => {
+  const task = 'Type "hello" into Message Design in Editor';
+  const f = fixture({app:'Editor',task,fieldName:'Message'});
+  const executor = createFreefallExecution({app:'Editor',task,command:f.command});
+  await assert.rejects(executor.observe(), /Field unavailable/);
+  assert.ok(!f.native.some(call=>call.args[0]==='set-value'));
+});
+
+test('a literal field name ending in the app name is not shortened', async () => {
+  const f = fixture({app:'Editor',fieldName:'Message in Editor'});
+  const command = async (...args)=>{
+    const data = await f.command(...args);
+    if (data?.tree) Object.assign(data.tree.children[2],{name:'Message',value:''});
+    return data;
+  };
+  const executor = createFreefallExecution({app:'Editor',task:'Type "hello" into "Message in Editor"',command});
+  const {controls} = await executor.observe();
+  assert.deepEqual(controls.map(c=>c.name),['Message in Editor']);
+  const ambiguous = createFreefallExecution({app:'Editor',task:'Type "hello" into Message in Editor',command});
+  await assert.rejects(ambiguous.observe(), /Destination unclear/);
+});
+
+test('a compound draft can navigate only to the full conversation name', async () => {
+  const task = 'Switch to Design Review and type "hello" into Message Design Review in Editor';
+  const f = fixture({app:'Editor',task,chats:['Design','Design Review']});
+  const executor = createFreefallExecution({app:'Editor',task,command:f.command});
+  const first = await executor.observe();
+  assert.deepEqual(first.controls.map(c=>c.name),['Design Review']);
+  await executor.execute({action:'click',id:first.controls[0].id});
+  assert.equal(f.currentFieldName,'Message Design Review');
+  const next = await executor.observe();
+  assert.deepEqual(next.controls.map(c=>c.name),['Message Design Review']);
+  await executor.execute({action:'type',id:next.controls[0].id,text:'hello'});
+  assert.equal(f.value,'hello\n');
+  assert.equal(f.sends,0);
+});
+
+test('navigation stops when only a shorter conversation exists', async () => {
+  const task = 'Switch to Design Review and type "hello" into Message Design Review in Editor';
+  const f = fixture({app:'Editor',task,chats:['Design']});
+  const executor = createFreefallExecution({app:'Editor',task,command:f.command});
+  await assert.rejects(executor.observe(), /No controls/);
+  assert.ok(!f.native.some(c=>['click','set-value'].includes(c.args[0])));
+});
+
+test('a chat switch cannot override an explicitly different draft destination', async () => {
+  const task = 'Switch to Design and type "hello" into Message Design Review in Editor';
+  const f = fixture({app:'Editor',task,chats:['Design']});
+  const executor = createFreefallExecution({app:'Editor',task,command:f.command});
+  const {controls} = await executor.observe();
+  await executor.execute({action:'click',id:controls[0].id});
+  await assert.rejects(executor.observe(), /Field unavailable|Destination unclear/);
+  assert.ok(!f.native.some(c=>c.args[0]==='set-value'));
+});
+
+test('a newly appearing exact editor cannot redirect a draft planned for a chat alias', async () => {
+  const task = 'Type "hello" into Design in Editor';
+  for (const appearance of [2,3]) {
+    const f = fixture({app:'Editor',task,fieldName:'Message Design'});
+    let reads = 0;
+    const executor = createFreefallExecution({app:'Editor',task,command:async (...args)=>{
+      const data = await f.command(...args);
+      if (data?.tree && ++reads >= appearance) Object.assign(data.tree.children[2],{name:'Design',value:''});
+      return data;
+    }});
+    const {controls} = await executor.observe();
+    await assert.rejects(executor.execute({action:'type',id:controls[0].id,text:'hello'}), /Field unavailable|Window changed/);
+    assert.ok(!f.native.some(call=>call.args[0]==='set-value'));
+  }
+});

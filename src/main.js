@@ -1,7 +1,7 @@
 'use strict';
 const path = require('node:path');
 const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, screen, session, systemPreferences } = require('electron');
-const { DEFAULTS, preferences, keepAccess, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings } = require('./logic');
+const { DEFAULTS, preferences, keepAccess, freefallProvider: normalizeFreefallProvider, freefallEnabled, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings } = require('./logic');
 const { voiceSettings, liveAnswer } = require('./live');
 const { localAgent, provider } = require('./device');
 const { checkGames } = require('./agent');
@@ -272,8 +272,10 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
   endDevice();
   const drafts = { text:latestDraft, changed() { latestDraft = this.text; notifyPersonal(); } };
   const current = () => device === session && trustedPage(sender, senderFrame);
+  const freefallActive = freefallEnabled(settings, process.platform);
+  const chatAccount = settings.planComputer || (freefallActive && settings.freefallProvider === 'chatgpt') ? account() : null;
   const session = localAgent(require('electron'), bubble, settings, current, {
-      plan: settings.planComputer ? account() : null, reports, drafts, onProgress: (token, id, phase) => sender.send('bubble:progress', token, id, phase),
+      plan: chatAccount, reports, drafts, onProgress: (token, id, phase) => sender.send('bubble:progress', token, id, phase),
     });
   if (settings.planVoice && settings.voice === 'self') {
     session.reasoning = reasoningSession(account(),settings.planModel,
@@ -424,7 +426,7 @@ ipcMain.handle('settings:plan', async (e,action) => {
     const client = account();
     if (action === 'logout') {
       const next = {...settings,planVoice:false,planComputer:false,planModel:''};
-      if (settings.planComputer) Object.assign(next,{handsFree:false,routineActions:false,allowDuringGames:false,editSelection:false});
+      if (settings.planComputer || settings.freefallProvider === 'chatgpt') Object.assign(next,{handsFree:false,routineActions:false,allowDuringGames:false,editSelection:false});
       saveSettings(settingsFile,next);
       settings = next;
       endDevice();
@@ -484,9 +486,20 @@ ipcMain.handle('settings:save', async (e, values) => {
     return { ok: false, error: err.message };
   }
   const hotkey = String(values?.hotkey ?? '').trim();
+  const selectedFreefallProvider = process.platform === 'win32'
+    ? normalizeFreefallProvider(values?.freefallProvider) : normalizeFreefallProvider(settings.freefallProvider);
+  const freefallRequested = freefallEnabled({
+    voice: values?.voice, computer: values?.computer === true, freefallProvider: selectedFreefallProvider,
+  }, process.platform);
   let agent;
   try {
-    agent = provider(settings, values, require('electron').safeStorage);
+    const providerValues = freefallRequested && ['ollama', 'chatgpt'].includes(selectedFreefallProvider)
+      ? { ...values, computer: false } : values;
+    agent = provider(settings, providerValues, require('electron').safeStorage);
+    if (freefallRequested && selectedFreefallProvider === '9router' &&
+        (!agent.apiBase || !agent.model || !agent.encryptedKey)) {
+      return {ok:false,error:'Set the 9Router endpoint, model and API key under Reasoning.'};
+    }
   } catch {
     return { ok: false, error: 'Check Reasoning → OpenAI-compatible API. Use HTTPS or localhost, a model ID and a valid key.' };
   }
@@ -498,13 +511,16 @@ ipcMain.handle('settings:save', async (e, values) => {
   }
   const usage = {planVoice:values.planVoice === true,planComputer:values.planComputer === true,planModel:''};
   if (changingAccount) return {ok:false,error:'Finish the ChatGPT account change first.'};
-  if (usage.planVoice || usage.planComputer) {
+  const usesChatGPT = usage.planVoice || usage.planComputer ||
+    (freefallRequested && selectedFreefallProvider === 'chatgpt');
+  if (usesChatGPT) {
     try {
+      const model = typeof values.planModel === 'string' ? values.planModel.trim() : '';
       const status = account().status();
-      if (!status.connected || settings.serverUrl !== serverUrl ||
-          !(status.models.some(m => m.slug === values.planModel) || values.planModel === settings.planModel && settings.planModel))
+      if (!status.connected || settings.serverUrl !== serverUrl || !model ||
+          !(status.models.some(m => m.slug === model) || model === settings.planModel && settings.planModel))
         throw Error();
-      usage.planModel = values.planModel;
+      usage.planModel = model;
     } catch { return {ok:false,error:'Connect ChatGPT and choose a model under Reasoning.'}; }
   }
   const previous = origin && !startupError ? settings.hotkey : null;
@@ -518,14 +534,15 @@ ipcMain.handle('settings:save', async (e, values) => {
   }
   const urlChanged = serverUrl !== settings.serverUrl;
   const launchAtLogin = typeof values.launchAtLogin === 'boolean' ? values.launchAtLogin : settings.launchAtLogin;
-  const next = { serverUrl, hotkey, launchAtLogin, ...preferences(values), ...agent, ...voice, ...usage };
+  const next = { serverUrl, hotkey, launchAtLogin, ...preferences(values), ...agent, ...voice, ...usage,
+    freefallProvider: selectedFreefallProvider };
   if (urlChanged) Object.assign(next, { displayName:'', memory:'', instructions:'', selection:false, editSelection:false });
   next.handsFree = keepAccess(settings, next, 'handsFree');
   next.routineActions = next.handsFree && next.voice === 'codex' && next.routineActions &&
     (settings.encryptedKey || '') === (next.encryptedKey || '');
   next.allowDuringGames = process.platform === 'win32' && keepAccess(settings, next, 'allowDuringGames');
   next.editSelection = next.editSelection && next.handsFree;
-  const reconnect = urlChanged || ['planVoice','planComputer','planModel','voice', 'liveKey', 'liveSelection', 'selection', 'editSelection', 'computer', 'handsFree', 'routineActions', 'allowDuringGames', 'instructions', 'displayName', 'memory', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
+  const reconnect = urlChanged || ['planVoice','planComputer','planModel','voice', 'freefallProvider', 'liveKey', 'liveSelection', 'selection', 'editSelection', 'computer', 'handsFree', 'routineActions', 'allowDuringGames', 'instructions', 'displayName', 'memory', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
   try {
     saveSettings(settingsFile, next);
   } catch {

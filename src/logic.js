@@ -6,6 +6,7 @@ const path = require('node:path');
 const DEFAULTS = Object.freeze({
   serverUrl: '',
   voice: 'self',
+  freefallProvider: '',
   planModel: '',
   planVoice: false,
   planComputer: false,
@@ -29,8 +30,20 @@ const DEFAULTS = Object.freeze({
   encryptedKey: '',
 });
 
+const FREEFALL_PROVIDERS = new Set(['', 'ollama', 'chatgpt', '9router']);
+
+function freefallProvider(value) {
+  return typeof value === 'string' && FREEFALL_PROVIDERS.has(value) ? value : '';
+}
+
+function freefallEnabled(settings, platform) {
+  return platform === 'win32' && settings?.voice === 'codex' && settings.computer === true &&
+    !!freefallProvider(settings.freefallProvider);
+}
+
 function preferences(input) {
   return {
+    freefallProvider: freefallProvider(input?.freefallProvider),
     opacity: Number.isFinite(input?.opacity) ? Math.min(100, Math.max(35, Math.round(input.opacity))) : 100,
     selection: input?.selection === true,
     editSelection: input?.selection === true && input.computer === true && input.handsFree === true && input.editSelection === true,
@@ -46,7 +59,9 @@ function preferences(input) {
 
 function keepAccess(previous, next, key) {
   return next.computer && next[key] === true && previous.serverUrl === next.serverUrl &&
-    !!previous.planComputer === !!next.planComputer && (!next.planComputer || previous.planModel === next.planModel) &&
+    freefallProvider(previous.freefallProvider) === freefallProvider(next.freefallProvider) &&
+    !!previous.planComputer === !!next.planComputer &&
+    (!(previous.planComputer || next.planComputer || previous.freefallProvider === 'chatgpt' || next.freefallProvider === 'chatgpt') || previous.planModel === next.planModel) &&
     previous.apiBase === next.apiBase && previous.model === next.model && previous.visionModel === next.visionModel;
 }
 
@@ -146,4 +161,4 @@ function saveSettings(file, settings) {
   fs.renameSync(tmp, file);
 }
 
-module.exports = { DEFAULTS, preferences, keepAccess, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings };
+module.exports = { DEFAULTS, preferences, keepAccess, freefallProvider, freefallEnabled, parseServerUrl, bubbleUrl, checkServer, sameOrigin, allowPermission, loadSettings, saveSettings };
