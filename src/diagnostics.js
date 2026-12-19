@@ -14,6 +14,8 @@ const events = new Set([
   'unverified', 'step limit', 'invalid response', 'provider failed', 'display unavailable', 'helper failed',
   'reading screen', 'analyzing screen', 'finding window', 'reading controls', 'checking result',
   'tab unavailable', 'ambiguous tab', 'tab not exposed', 'reading tabs',
+  'playing verified','pause verified','player unavailable','playback unverified','tool unavailable',
+  'worker started','goal finished','first action',
   'planning action', 'entering text', 'using control',
   'selection read', 'selection unavailable',
   'task complete', 'report saved', 'reply latency',

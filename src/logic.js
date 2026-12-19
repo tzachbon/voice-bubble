@@ -7,6 +7,7 @@ const DEFAULTS = Object.freeze({
   serverUrl: '',
   voice: 'self',
   freefallProvider: '',
+  desktopTasks: false,
   planModel: '',
   planVoice: false,
   planComputer: false,
@@ -37,7 +38,8 @@ function freefallProvider(value) {
 }
 
 function freefallEnabled(settings, platform) {
-  return platform === 'win32' && settings?.voice === 'codex' && settings.computer === true &&
+  return ['win32','darwin'].includes(platform) && settings?.computer === true &&
+    (settings.voice === 'codex' || settings.desktopTasks === true) &&
     !!freefallProvider(settings.freefallProvider);
 }
 
@@ -59,6 +61,7 @@ function preferences(input) {
 
 function keepAccess(previous, next, key) {
   return next.computer && next[key] === true && previous.serverUrl === next.serverUrl &&
+    previous.voice===next.voice &&
     freefallProvider(previous.freefallProvider) === freefallProvider(next.freefallProvider) &&
     !!previous.planComputer === !!next.planComputer &&
     (!(previous.planComputer || next.planComputer || previous.freefallProvider === 'chatgpt' || next.freefallProvider === 'chatgpt') || previous.planModel === next.planModel) &&

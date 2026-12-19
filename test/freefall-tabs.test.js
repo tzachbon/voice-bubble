@@ -167,7 +167,7 @@ function browserFixture() {
   const tools=codexTools(session,settings,()=>true,()=>{});
   async function run(mode,task,app) {
     const spoken=new Promise(resolve=>tools.setAppendText(resolve));
-    const ack=await tools.run(mode,task,app);
+    const ack=await tools.run(mode,task,app,mode==='act'&&!task.startsWith('List')?{goal:'tab'}:{});
     assert.ok(ack.ok);
     const reply=await spoken;
     return {reply,...JSON.parse((await tools.run('context','')).text).last};

@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld('bubble', {
     ipcRenderer.send('bubble:end', token);
   },
   request: (token, request) => ipcRenderer.invoke('bubble:task', token, request),
+  cancelTask: (token,id) => ipcRenderer.send('bubble:cancel-task',token,id),
   transcript: (token, role, text) => ipcRenderer.send('bubble:transcript', token, role, text),
   metric: (token, event, ms) => ipcRenderer.send('bubble:metric', token, event, ms),
 });

@@ -57,13 +57,21 @@ function followUp(entries,app,task) {
   return matches[0];
 }
 
-// Optional metadata from an already configured relay. Never attach to a tab or change browser state.
-function siteReader(task,signal) {
-  const exe=path.join(process.env.APPDATA,'npm/node_modules/agent-browser/bin/agent-browser-win32-x64.exe');
+// Profile access remains opt-in. Resolve the platform binary from the app bundle.
+function browserBinary() {
   try {
+    const platform=process.platform==='win32'?'win32-x64-msvc':'darwin-'+process.arch;
+    const modulePath=require.resolve('@agent-browser/cli-'+platform+'/package.json');
+    const exe=path.join(path.dirname(modulePath),'bin',process.platform==='win32'?'agent-browser.exe':'agent-browser')
+      .replace(/app\.asar([\\/])/,'app.asar.unpacked$1');
     const config=path.join(require('node:os').homedir(),'.agent-browser/config.json');
     if (!existsSync(exe) || JSON.parse(readFileSync(config,'utf8')).provider!=='panerelay') return;
+    return exe;
   } catch { return; }
+}
+function siteReader(task,signal) {
+  const exe=browserBinary();
+  if (!exe) return;
   const args=['--session','voice-bubble-'+randomUUID(),'--provider','panerelay'];
   let pending;
   async function list(activeSignal=signal) {
@@ -81,6 +89,20 @@ function siteReader(task,signal) {
     return pages && siteTab(pages,task);
   }
   read.list=list;
+  async function command(parts,input) {
+    signal.throwIfAborted();
+    pending=run(exe,[...args,'--pin-tab',...parts,'--json'],
+      {signal,windowsHide:true,timeout:5000,maxBuffer:256000});
+    pending.child.stdin.on('error',()=>{});
+    pending.child.stdin.end(input);
+    try {
+      const reply=JSON.parse((await pending).stdout);
+      if (reply.success) return reply.data;
+    } catch { /* Never relay page contents or retry after dispatch. */ }
+    throw Error(input?'Playback uncertain':'Tool unavailable');
+  }
+  read.bind=id=>command(['tab',id]);
+  read.evaluate=async script=>(await command(['eval','--stdin'],script)).result;
   read.close=async()=>{
     if (!pending) return;
     await pending.catch(()=>{});
@@ -88,4 +110,4 @@ function siteReader(task,signal) {
   };
   return read;
 }
-module.exports={siteTab,siteReader,inventory,followUp};
+module.exports={siteTab,siteReader,inventory,followUp,browserBinary};

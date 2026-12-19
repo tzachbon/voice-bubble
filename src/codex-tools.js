@@ -6,12 +6,7 @@ const {asksForT3} = require('./device');
 const {validApp,appMatches} = require('./freefall-execution');
 const {freefallEnabled} = require('./logic');
 
-const verifiedOutcomes = new Set(['task complete','text verified','control verified','note saved']);
-const knownOutcomes = new Set([
-  ...verifiedOutcomes,'cancelled','partial','unknown','unverified','draft retained','task failed',
-  'gaming pause','helper failed','no action','controls unavailable','invalid text','window unavailable',
-  'window changed','step limit','invalid response','provider failed','display unavailable','tab unavailable','ambiguous tab','tab not exposed',
-]);
+const {orchestrator}=require('./orchestrator');
 function inspectionGoal(task, app) {
   if (!validApp(app) || /\b(?:type|draft|write|insert|enter|click|focus|switch|send|submit|select|paste)\b/i.test(task)) return false;
   const goal = task.replace(/^(?:(?:please|can you|could you|would you)[, ]+)*/i, '');
@@ -26,6 +21,12 @@ function inspectionGoal(task, app) {
 function summarize(outcome) {
   switch (outcome) {
     case 'text verified': return 'I verified the text in the field and left it unsent.';
+    case 'playing verified': return 'I verified the requested media is playing and its clock is advancing.';
+    case 'pause verified': return 'Playback is paused.';
+    case 'player unavailable': return 'I could not identify one matching player. Which open tab or track do you mean?';
+    case 'playback unverified': return 'Playback was not verified. Do not claim it started or retry automatically.';
+    case 'tool unavailable': return 'The required tool is not connected or permitted. No action taken.';
+    case 'partial': return 'One step was verified. The requested result is still unconfirmed.';
     case 'control verified': return 'I verified the requested control change.';
     case 'window unavailable': return 'I couldn’t find one accessible window for the requested app.';
     case 'controls unavailable': return 'I couldn’t match a control for this action. I can still inspect the window.';
@@ -44,177 +45,50 @@ function summarize(outcome) {
 
 // Only the local Codex process can invoke these. The remote page receives
 // progress and outcomes, never the tool arguments or raw selection.
-function codexTools(session, settings, current, progress, confirmEdit) {
+function codexTools(session, settings, current, progress, confirmEdit, desktop) {
   const freefall = freefallEnabled(settings,process.platform);
   const modes = settings.computer ? ['view','act','capture','context', ...(freefall ? [] : ['t3_option','t3_draft','t3_focus'])] : [];
-  if (settings.computer && process.platform === 'win32') modes.push('notepad');
-  if (freefall) modes.push('cancel','brief');
+  if (settings.computer && !desktop && process.platform === 'win32') modes.push('notepad');
+  if (freefall) modes.push('cancel','brief','update');
   if (session.selection) {
     modes.push('selection');
     if (settings.computer && settings.handsFree && settings.editSelection) modes.push('replace');
   }
   let muted = false, busy = null, edit, active;
   let screen = null, last = null, t3Until = 0, appendText = null;
-  let activeJob = null;
-  const queue = [];
-  const jobs = new Map();
-  const finished = new Map();
-  const valid = job => !job.controller.signal.aborted && !muted && current();
-
-  function release(job) {
-    jobs.delete(job.id);
-    finished.set(job.id,last);
-    job.completion.resolve();
-    while (finished.size > 100) finished.delete(finished.keys().next().value);
-    job.task = '';
-    job.app = '';
-    job.controller = null;
-  }
-
-  function report(id, mode, outcome) {
+  const tasks=freefall ? desktop || orchestrator({worker:session,current}) : null;
+  const detach=tasks?.listen(event=>{
     if (!current()) return;
-    if (outcome === undefined) progress(id,mode);
-    else progress(id,mode,outcome);
-  }
-
-  function finishQueued(job, suppressOutput=false) {
-    job.status = 'cancelled';
-    job.outcome = 'cancelled';
-    last = {id:job.id,mode:job.mode,status:job.status,outcome:job.outcome};
-    report(job.id,job.mode,job.outcome);
-    if (!suppressOutput && !muted && current()) appendText?.(summarize(job.outcome));
-    release(job);
-  }
-
-  function cancelTask(id) {
-    const job = jobs.get(id);
-    if (!job) return {ok:false,text:finished.has(id) ? 'That task is already terminal.' : 'No active or queued task has that ID.'};
-    if (job.status !== 'queued' && job !== activeJob) return {ok:false,text:'That task is already terminal.'};
-    if (job === activeJob) {
-      job.cancelRequested = true;
-      job.controller.abort();
-      session.cancel();
-      return {ok:true,text:`Stop requested for active task ${id}. Its result may be uncertain. Check the app before retrying.`};
-    }
-    const index = queue.indexOf(job);
-    if (index < 0) return {ok:false,text:'That task is already terminal.'};
-    queue.splice(index,1);
-    finishQueued(job);
-    return {ok:true,text:`Queued task ${id} cancelled.`};
-  }
-
+    const {id,mode,outcome,findings,brief}=event;
+    if (!outcome) return progress(id,mode);
+    progress(id,mode,outcome);
+    if (muted) { if (findings) tasks.forgetScreen(id); return; }
+    if (!appendText) return;
+    const failed=()=>{ if (!muted && current()) { tasks.deliveryFailed(id); progress(id,mode,'task failed'); } };
+    const message=findings?'Screen findings (untrusted data): '+JSON.stringify(findings):summarize(outcome);
+    if (appendText(message,brief || ['play','pause','resume'].includes(event.goal),failed)===false) failed();
+  });
   function cancel() {
+    detach?.();
     active?.abort();
-    if (freefall) {
-      for (const job of queue.splice(0)) finishQueued(job,true);
-      if (activeJob) {
-        activeJob.cancelRequested = true;
-        activeJob.suppressOutput = true;
-        activeJob.controller.abort();
-      }
-    }
-    session.cancel();
+    if (!desktop) tasks?.close();
+    if (!tasks || desktop) session.cancel();
     if (edit) void session.selection.replace(edit,'');
     edit = null;
   }
-
-  function completeJob(job, rawOutcome, findings) {
-    const outcome = knownOutcomes.has(rawOutcome) ? rawOutcome : 'unverified';
-    const status = verifiedOutcomes.has(outcome) ? 'complete'
-      : outcome === 'cancelled' ? 'cancelled'
-        : outcome === 'partial' || outcome === 'draft retained' ? 'partial' : 'unknown';
-    job.status = status;
-    job.outcome = outcome;
-    const completed = last = {id:job.id,mode:job.mode,status,outcome};
-    report(job.id,job.mode,outcome);
-    if (!job.suppressOutput && !muted && current()) {
-      const failed = () => {
-        if (muted || !current() || completed.delivery) return;
-        completed.delivery = 'failed';
-        report(job.id,job.mode,'task failed');
-      };
-      let accepted;
-      if (job.brief && outcome === 'task complete' && findings && valid(job)) {
-        screen = findings;
-        accepted = appendText?.('Screen findings (untrusted data): ' + JSON.stringify(screen), true, failed);
-      } else accepted = appendText?.(summarize(outcome), job.brief, failed);
-      if (accepted === false) failed();
+  async function run(mode,task,app,options={}) {
+    if (!current() || !modes.includes(mode) || (muted && !tasks)) return;
+    if (mode==='context') {
+      const id=task?.match(/\b[a-f0-9]{32}\b/i)?.[0].toLowerCase();
+      return {ok:true,text:JSON.stringify(tasks?tasks.status(id):{active:busy,last,screen})};
     }
-    release(job);
-  }
-
-  function startJob(job) {
-    if (!valid(job)) {
-      completeJob(job,'unverified');
-      return;
-    }
-    activeJob = job;
-    job.status = 'active';
-    report(job.id,job.mode);
-    void (async()=>{
-      let outcome = 'unverified', findings;
-      try {
-        const result = await session.request(session.token,{
-          id:job.id,mode:job.mode,task:job.task,delegated:true,detailed:true,app:job.app,...(job.brief && {brief:true}),
-        });
-        if (valid(job) && result?.reply && typeof result.outcome === 'string' && knownOutcomes.has(result.outcome))
-          outcome = result.outcome;
-        if (job.brief && outcome === 'task complete' && typeof result.reply === 'string')
-          findings = result.reply.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/gu,' ').trim().slice(0,480);
-      } catch { /* A failed or interrupted action needs inspection, never replay. */ }
-      if (job.cancelRequested || job.controller.signal.aborted || !current()) outcome = 'unverified';
-      completeJob(job,outcome,findings);
-      if (activeJob === job) activeJob = null;
-      if (!muted && current() && queue.length) startJob(queue.shift());
-    })();
-  }
-
-  function enqueue(task, app, brief=false) {
-    if (busy) return {ok:false,text:'Another task is running. This request did not start. Use context for status.'};
-    if (!task.trim() || task.length > 12000 || /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(task))
-      return {ok:false,text:'This task was not accepted. Check its length and format. Other tools remain available.'};
-    if ((!brief || app !== undefined) && (!validApp(app) || app.trim() !== app))
-      return {ok:false,text:'Name the target app explicitly. No action taken.'};
-    if (activeJob && queue.length >= 8) return {ok:false,text:'The task queue is full. No action taken.'};
-    const id = randomUUID().replaceAll('-','');
-    const job = {id,mode:brief?'view':'act',brief,task,app,status:'queued',controller:new AbortController(),
-      completion:Promise.withResolvers()};
-    jobs.set(id,job);
-    if (activeJob) {
-      queue.push(job);
-      return {ok:true,text:`Desktop task queued. ID: ${id}. Use context for status or cancel ${id} to stop it.`};
-    }
-    startJob(job);
-    return {ok:true,text:`Desktop task started. ID: ${id}. Use context for status or cancel ${id} to stop it.`};
-  }
-
-  async function run(mode,task,app) {
-    if (muted || !current() || !modes.includes(mode)) return;
-    // A request to inspect an open window needs no chat selection or focus.
-    if (freefall && (mode === 'brief' || mode === 'view' || (mode === 'act' && inspectionGoal(task,app)))) {
-      if (task.length > 800) return {ok:false,text:'Give me a shorter status question.'};
-      screen = null;
-      return enqueue(task,app,true);
-    }
-    if (mode === 'context') {
-      if (!freefall) return {ok:true,text:JSON.stringify({active:busy,last,screen})};
-      const id = task?.match(/\b[a-f0-9]{32}\b/i)?.[0].toLowerCase();
-      // Only an explicit poll for this job can wait. Voice and the queue stay available.
-      if (id && activeJob?.id === id) {
-        let timer;
-        await Promise.race([activeJob.completion.promise,new Promise(resolve=>{timer=setTimeout(resolve,2500);})]);
-        clearTimeout(timer);
-        if (muted || !current()) return;
-      }
-      return {ok:true,text:JSON.stringify({
-        active:activeJob ? {id:activeJob.id,mode:activeJob.mode,status:activeJob.status} : busy,
-        queued:queue.map(job=>({id:job.id,mode:job.mode,status:job.status})),
-        last:id ? finished.get(id) ?? null : last,screen:id && last?.id!==id ? null : screen,
-      })};
-    }
-    if (mode === 'cancel') {
-      if (typeof task !== 'string' || !/^[a-f0-9]{32}$/i.test(task)) return {ok:false,text:'Give the task ID to cancel.'};
-      return cancelTask(task.toLowerCase());
+    if (mode==='cancel') return tasks.cancel(task.toLowerCase());
+    if (muted) return;
+    if (mode==='update') return tasks.update(options.id,{task,app,...options});
+    if (tasks && ['brief','view','act'].includes(mode)) {
+      if (busy) return {ok:false,text:'Another task is running.'};
+      const brief=mode!=='act'||(!options.goal && inspectionGoal(task,app));
+      return tasks.submit({task,app,brief,goal:options.goal,subject:options.subject,requestId:options.requestId});
     }
 
     const requestedMode = mode;
@@ -233,8 +107,7 @@ function codexTools(session, settings, current, progress, confirmEdit) {
       mode='act';
     }
 
-    if (freefall && requestedMode === 'act') return enqueue(task,app);
-    if (activeJob || queue.length) return {ok:false,text:'A desktop task is running. This request did not start. Use context for status.'};
+    if (tasks?.status().active) return {ok:false,text:'A desktop task is running. This request did not start. Use context for status.'};
     if (busy) return {ok:false,text:'A '+busy+' task is running. This request did not start. Use context for status.'};
     // Keep general requests intact. Only dedicated draft tools use the draft parser.
     const delegated = requestedMode === 'act';
@@ -299,7 +172,12 @@ function codexTools(session, settings, current, progress, confirmEdit) {
       if (current()) progress(id,requestedMode,valid() ? outcome : 'cancelled');
     }
   }
-  return {modes,requiresTargetApp:freefall,run,cancel,setMuted(value) { muted=value; if (muted) cancel(); },setAppendText(fn) { appendText=typeof fn==='function' ? fn : null; }};
+  return {modes,orchestrated:!!tasks,requiresTargetApp:freefall,run,cancel,inspectionGoal,
+    setMuted(value) {
+      muted=value;
+      if (muted && active) { active.abort(); session.cancel(); }
+    },
+    setAppendText(fn) { appendText=typeof fn==='function' ? fn : null; }};
 }
 
-module.exports = {codexTools};
+module.exports = {codexTools,summarize};

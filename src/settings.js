@@ -13,7 +13,7 @@ const manual = byId('manual');
 const error = byId('error');
 const steps = {
   welcome: ['Meet Voice Bubble', 'One shortcut opens your voice assistant over any app. Press it again to hide the bubble and turn off your mic.', 'Get started'],
-  server: ['Connect your server', 'Enter the HTTPS address of your voice assistant. If it uses a private network, join that network first.', 'Check connection'],
+  server: ['Choose a voice', 'Use a direct voice connection or connect your own server.', 'Continue'],
   shortcut: ['Choose your shortcut', 'Use it anywhere to start and stop a conversation.', 'Save shortcut'],
   ready: ['Say hello', 'Press your shortcut or open the bubble below. Allow microphone access when prompted.', 'Open bubble'],
   settings: ['Settings', '', 'Save changes'],
@@ -68,18 +68,12 @@ function renderVoice() {
 }
 function renderFreefall() {
   const options = byId('freefallOptions');
-  if (!isWindows) {
-    options.hidden = true;
-    return;
-  }
   options.hidden = false;
-  const enabled = byId('codexVoice').checked && byId('computer').checked;
+  const enabled = byId('computer').checked;
   const select = byId('freefallProvider');
   select.disabled = !enabled;
   if (!enabled) {
-    byId('freefallHint').textContent = byId('codexVoice').checked
-      ? 'Enable the on-device agent to use a planner.'
-      : 'Choose Codex Voice and enable the on-device agent to use a planner.';
+    byId('freefallHint').textContent = 'Enable computer access to choose a planner.';
     return;
   }
   let routeHost = 'configured endpoint';
@@ -88,16 +82,17 @@ function renderFreefall() {
   const apiModel = byId('model').value.trim();
   byId('freefallHint').textContent = {
     '': 'Off by default. Freefall cannot send or submit. Failed tasks stay with the selected provider.',
-    ollama: 'Qwen (qwen3-vl:4b-instruct) checks app controls and status screenshots locally. Short findings go to Codex Voice.',
+    ollama: 'Qwen (qwen3-vl:4b-instruct) checks app controls and status screenshots locally. Short findings go to your voice provider.',
     chatgpt: chatModel
-      ? `ChatGPT (${chatModel}) receives the goal, relevant controls and status screenshots. Findings go to Codex Voice.`
+      ? `ChatGPT (${chatModel}) receives the goal, relevant controls and status screenshots. Findings go to your voice provider.`
       : 'Connect ChatGPT and choose a model under Reasoning before saving this route.',
     '9router': routeHost !== 'configured endpoint' && apiModel
-      ? `${routeHost} uses ${apiModel} for controls and ${byId('visionModel').value.trim() || apiModel} for status screenshots. Findings go to Codex Voice.`
-      : 'Set the 9Router endpoint and model under Reasoning before saving this route.',
+      ? `${routeHost} uses ${apiModel} for controls and ${byId('visionModel').value.trim() || apiModel} for status screenshots. Findings go to your voice provider.`
+      : 'Set the OpenAI-compatible endpoint and model under Reasoning before saving this route.',
   }[select.value] || 'Choose one provider. Failed routes do not switch providers.';
 }
 byId('voice').onchange = event => {
+  if (step==='server') byId('server').hidden=!byId('selfVoice').checked;
   if (event.target === byId('liveVoice') || event.target === byId('codexVoice')) byId('forgetLive').checked = false;
   if (byId('forgetLive').checked) {
     byId('selfVoice').checked = true;
@@ -239,7 +234,8 @@ function show(name) {
   byId('intro').textContent = intro;
   next.textContent = action;
   error.textContent = '';
-  byId('server').hidden = name !== 'server' && name !== 'settings';
+  byId('server').hidden = name !== 'settings' && (name !== 'server' || !byId('selfVoice').checked);
+  byId('voice').hidden = name !== 'server';
   byId('shortcut').hidden = name !== 'shortcut' && name !== 'settings';
   byId('practice').hidden = name !== 'ready';
   byId('progress').hidden = name === 'settings';
@@ -339,6 +335,15 @@ form.addEventListener('submit', async (event) => {
   next.textContent = step === 'server' ? 'Checking…' : 'Saving…';
   try {
     if (step === 'server') {
+      if (!byId('selfVoice').checked) {
+        if (byId('liveVoice').checked && !byId('openAIKey').value.trim() && !hasLiveKey) {
+          error.textContent='Enter your OpenAI project key to use GPT-Live.';
+          return;
+        }
+        server.value='';
+        show('shortcut');
+        return;
+      }
       const result = await window.settings.check(server.value.trim());
       if (result.error) {
         error.textContent = result.error;
@@ -400,7 +405,10 @@ window.settings.get().then((settings) => {
   byId('selfVoice').checked = !byId('liveVoice').checked && !byId('codexVoice').checked;
   byId('codexStatus').textContent = settings.codexInstalled
     ? 'Codex CLI found. Calls use its ChatGPT sign-in and plan limits.'
-    : 'Install Codex CLI and run codex login with ChatGPT to use voice.';
+    : 'No local Codex sign-in found. GPT-Live works with an OpenAI project key.';
+  if (settings.onboarding && !settings.serverUrl) {
+    byId(settings.codexInstalled?'codexVoice':'liveVoice').checked=true;
+  }
   renderVoice();
   byId('selection').checked = settings.selection === true;
   byId('editSelection').checked = settings.editSelection === true;

@@ -12,6 +12,7 @@
     "dist": "electron-builder"
   },
   "build": {
+    "asarUnpack": ["node_modules/@agent-browser/**/bin/**"],
     "appId": "app.voicebubble",
     "productName": "Voice Bubble",
     "files": [
@@ -21,9 +22,18 @@
     ],
     "win": {
       "extraResources": [
-        { "from": "node_modules/agent-desktop/bin/agent-desktop-win32-${arch}.exe", "to": "agent-desktop.exe" },
-        { "from": "build/freefall", "to": "freefall" },
-        { "from": "src/freefall_worker.py", "to": "freefall/freefall_worker.py" }
+        {
+          "from": "node_modules/agent-desktop/bin/agent-desktop-win32-${arch}.exe",
+          "to": "agent-desktop.exe"
+        },
+        {
+          "from": "build/freefall",
+          "to": "freefall"
+        },
+        {
+          "from": "src/freefall_worker.py",
+          "to": "freefall/freefall_worker.py"
+        }
       ],
       "target": "nsis"
     },
@@ -33,8 +43,14 @@
     },
     "mac": {
       "extraResources": [
-        { "from": "node_modules/agent-desktop/bin/agent-desktop-darwin-${arch}", "to": "agent-desktop" },
-        { "from": "node_modules/agent-desktop/bin/agent-desktop-macos-helper-darwin-${arch}", "to": "agent-desktop-macos-helper" }
+        {
+          "from": "node_modules/agent-desktop/bin/agent-desktop-darwin-${arch}",
+          "to": "agent-desktop"
+        },
+        {
+          "from": "node_modules/agent-desktop/bin/agent-desktop-macos-helper-darwin-${arch}",
+          "to": "agent-desktop-macos-helper"
+        }
       ],
       "target": [
         {
@@ -64,5 +80,10 @@
     "agent-desktop": "1.4.1",
     "electron": "45.8.2",
     "electron-builder": "26.18.0"
+  },
+  "optionalDependencies": {
+    "@agent-browser/cli-darwin-arm64": "0.43.0",
+    "@agent-browser/cli-darwin-x64": "0.43.0",
+    "@agent-browser/cli-win32-x64-msvc": "0.43.0"
   }
 }

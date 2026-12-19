@@ -1,6 +1,8 @@
 @font-face { font-family: Geist; font-weight: 100 900; src: url("../assets/geist.woff2") format("woff2"); font-display: swap; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+[data-step="server"] { overflow-y: auto; justify-content: flex-start; }
+[data-step="server"] #voice { text-align: left; }
 :empty:is(#intro, #error) { display: none; }
 :root {
   color-scheme: dark;

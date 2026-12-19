@@ -1,10 +1,10 @@
 # Voice Bubble
 
-A small desktop shell for Windows and macOS. Press a hotkey and a floating voice bubble appears in the bottom-right corner of your screen. It loads a voice-assistant web page from a server you configure. Press the hotkey again (or Escape, if the page supports it) and it goes away.
+A small desktop shell for Windows and macOS. Press a hotkey and a floating voice bubble appears in the bottom-right corner of your screen. Use the bundled call interface or connect a compatible server. Press the hotkey again (or Escape, if the page supports it) and it goes away.
 
 It lives in the tray (Windows) or the menu bar (macOS). No telemetry, no auto-update.
 
-You need a compatible server that serves the bubble page at `<server URL>/bubble/`.
+For a direct call, leave the server address blank. GPT-Live needs an OpenAI project key. Codex Voice needs a signed-in Codex CLI. Self-hosted voice requires a compatible server at `<server URL>/bubble/`.
 
 ## Install
 
@@ -27,7 +27,7 @@ macOS asks for microphone access the first time the bubble opens.
 
 On Windows, leave **Run Voice Bubble** selected when installation finishes. On macOS, open Voice Bubble from Applications. The first launch guides you through setup.
 
-1. **Connect your server.** Join its network, enter its HTTPS address, and select **Check connection**. Voice Bubble checks that the bubble page is reachable. Only connect to a server you trust with your voice.
+1. **Choose a voice.** Select a direct provider or enter the HTTPS address of a trusted self-hosted server and check its connection.
 2. **Choose your shortcut.** Use Ctrl+Shift+Space on Windows or Cmd+Shift+Space on macOS, or choose **Change** and press another combination. **Type instead** accepts [Electron shortcuts](https://www.electronjs.org/docs/latest/api/accelerator) such as `Alt+F9`. Choose whether to launch at login and save. If the shortcut is taken, try another.
 3. **Say hello.** Press your shortcut or choose **Open bubble**. Allow microphone access when prompted. Press the shortcut again or Esc to end the conversation. **Maybe later** leaves the app in the tray or menu bar.
 
@@ -35,11 +35,11 @@ Upgrades reuse your saved settings. Open **Settings** from the gear on a compati
 
 **General** previews the opacity of the open bubble, from 35% to 100%. Closing without saving reverts the preview.
 
-**Voice** starts on **Self-hosted**, using the existing server for speech recognition and playback. To use **GPT-Live 1.2**, choose it, enter an OpenAI project API key and save. Open the bubble to start a call. Saving and launching the tray app do not start a call. Both modes need a trusted, compatible bubble page from your server. Update that page if it only supports self-hosted voice.
+**Voice** starts on **Self-hosted**, using the existing server for speech recognition and playback. To use **GPT-Live 1.2**, choose it, enter an OpenAI project API key and save. Open the bubble to start a call. Saving and launching the tray app do not start a call. A configured server supplies the call interface. Leave its address blank for the bundled direct interface.
 
 **Codex Voice** is an experimental third choice under **Settings → Voice**. Install the [Codex CLI](https://developers.openai.com/codex/cli/) on the same computer and run `codex login` with ChatGPT. The CLI must be available on PATH or in a standard installation directory. Voice Bubble starts a local `codex app-server` over private standard input and output when you open a call. Audio connects to OpenAI by WebRTC. This uses your CLI account and plan limits, independently of the Reasoning tab. It never uses the saved GPT-Live key or adds to its meter.
 
-Each Codex call uses a temporary read-only Codex thread with your saved Voice Bubble preferences. Codex can ask Voice Bubble’s local agent to check the screen, operate apps, draft text or save diagnostics when **Computer** is enabled. The agent uses your **Reasoning** provider and sends a short result back to Codex. Hands-free screen checks follow the existing setting. App changes and reports require confirmation by default. Under **Computer**, you can also enable hands-free field focus, chat switching and unsent drafts. This lets the agent read window titles and app controls, select a named chat or fill a named empty field. Other clicks and submissions still require confirmation. **Assistant** controls access to highlighted text and edits. Ask to read the selection, or say “Rewrite this more clearly” and review the replacement. Muting cancels pending device work. The optional local transcript setting still applies. Pause or hide to end the session. If startup fails, check `codex login status` and update Codex CLI. The experimental realtime protocol was tested with CLI 0.174.0 on Windows. Calls require a matching bubble page on your server.
+Each Codex call uses a temporary read-only Codex thread with your saved Voice Bubble preferences. Codex can ask Voice Bubble’s local agent to check the screen, operate apps, draft text or save diagnostics when **Computer** is enabled. The agent uses your **Reasoning** provider and sends a short result back to Codex. Hands-free screen checks follow the existing setting. App changes and reports require confirmation by default. Under **Computer**, you can also enable hands-free field focus, chat switching and unsent drafts. This lets the agent read window titles and app controls, select a named chat or fill a named empty field. Other clicks and submissions still require confirmation. **Assistant** controls access to highlighted text and edits. Ask to read the selection, or say “Rewrite this more clearly” and review the replacement. Muting silences microphone input. Queued desktop work continues until you cancel the task or hide the bubble. The optional local transcript setting still applies. Pause or hide to end the session. If startup fails, check `codex login status` and update Codex CLI. The experimental realtime protocol was tested with CLI 0.174.0 on Windows.
 
 The desktop app encrypts the Live key using the OS key store, separately from the computer model key. The key goes only to OpenAI during call setup. Switching back keeps it for later. **Remove saved voice key** or a server change clears it. Live audio goes directly to OpenAI over WebRTC. The selected voice provider receives your saved preferences and task results. [Live API charges](https://developers.openai.com/api/docs/models/gpt-live-1.2) continue on mute and while minimized. Pause or close to end the call. A failed Live call never automatically switches providers.
 
@@ -78,11 +78,11 @@ Ask “What’s on my screen?” to share one image of the display containing th
 
 **Hands-free access** in Settings → Computer skips task and action confirmations for self-hosted voice. For live voices it covers screen checks, with the additional Codex option described above. Enable it only for a trusted server and model. While the bubble is visible, speech from anyone nearby or requests from that server can trigger screen sharing or app actions. Hide the bubble to stop pending work. Changing the server, model or provider URL resets hands-free access.
 
-## Freefall for Codex Voice on Windows x64
+## Desktop tasks and Freefall
 
-Voice Bubble includes the [Freefall 0.3.0](https://github.com/walidboulanouar/freefall/tree/v0.3.0) planner and its Python runtime. It runs a hidden worker for each job. You don't need the Freefall desktop app, a separate microphone, or a system Python installation. Installing Voice Bubble leaves existing Freefall installations alone.
+On Windows x64, Voice Bubble includes the [Freefall 0.3.0](https://github.com/walidboulanouar/freefall/tree/v0.3.0) planner and its Python runtime. It runs a hidden worker for each job. You don't need the Freefall desktop app, a separate microphone, or a system Python installation. Installing Voice Bubble leaves existing Freefall installations alone.
 
-Choose **Codex Voice** under **Voice**, enable the on-device agent under **Computer**, then choose a [Freefall planner](docs/freefall-settings.png). The default is off, which keeps the existing desktop tools.
+Enable the on-device agent under **Computer** and choose a [planner](docs/freefall-settings.png). On macOS the portable worker uses the same guarded controls with your selected reasoning provider. The default is off, which keeps the existing desktop tools.
 
 | Provider | What to set up |
 | --- | --- |
@@ -94,13 +94,15 @@ The selected planner receives the task and relevant accessible control names and
 
 Ask “Give me a status update” with the relevant work visible. Codex Voice acknowledges the request and queues a read-only Freefall check. When the job starts, the planner receives one screenshot of the display under the pointer, or the T3 window for a T3-specific question. This requires an image-capable model. For 9Router, status checks use the vision model under **Reasoning** if set, otherwise the configured action model. The voice model receives a short summary to explain conversationally. The status check cannot click or type. Without hands-free screen access, the app asks before capturing. Ask about the queue itself to check ongoing jobs without a new screenshot.
 
+Playback control requires a connected browser with one identifiable player already loaded. Voice Bubble checks the title, source and playhead. A tab switch alone never confirms playback. If the player is missing or ambiguous, open the requested track first. The app does not search a catalog or guess which item to play.
+
 Try “Go to Chrome and open the Plex tab” or “Switch to the Design chat in T3 Code.” Freefall can choose from up to 50 accessible navigation items across the requested app’s windows. The planner can see their labels, including tab titles. Voice Bubble checks the selected item again before reporting success. Matching titles in multiple windows can require clarification. When you ask to open an app, Voice Bubble can launch a machine-registered application in Program Files without arguments. Opening an app or switching tabs can bring its window forward. Say “in the background” to leave focus alone.
 
-For an existing tab, Voice Bubble checks the tab strip separately from page content. A unique named tab can be selected without another model call. If you already use agent-browser with Panerelay on Windows, Voice Bubble can also match a Chrome site name locally against authorized tab hostnames, even when the title has changed. This lookup does not send browsing URLs to the planner or enable browser access. Other requests still use your selected model.
+For an existing tab, Voice Bubble checks the tab strip separately from page content. A unique named tab can be selected without another model call. With an authorized Panerelay connection, Voice Bubble can also match a Chrome site name locally against authorized tab hostnames, even when the title has changed. This lookup does not send browsing URLs to the planner or enable browser access. Other requests still use your selected model.
 
 Ask “What tabs are open in Chrome?” to share a count and a short list of site names from authorized tabs with Codex Voice. The browser lookup keeps full addresses and page titles local. For up to 90 seconds in that call, you can follow up with “Open Plex” to switch to a matching tab. Voice Bubble rechecks the tab before switching. If several tabs match, specify a unique title.
 
-You can keep speaking, ask for status or cancel work. Desktop jobs run one at a time. Enable hands-free access and routine actions to skip prompts. Freefall can fill a named empty field. It cannot submit messages, run shell commands or click arbitrary screen coordinates. Cancellation cannot undo an action already applied.
+You can keep speaking, ask for status or cancel work. The desktop queue serializes changes and permits an independent screen read in parallel. Jobs have IDs and can survive a voice reconnect while the bubble stays open. Hiding the bubble, signing out or changing providers stops work. Enable hands-free access and routine actions to skip prompts. Freefall can fill a named empty field. It cannot submit messages, run shell commands or click arbitrary screen coordinates. Cancellation cannot undo an action already applied.
 
 ## Local diagnostics
 

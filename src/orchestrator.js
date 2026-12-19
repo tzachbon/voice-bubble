@@ -1,0 +1,169 @@
+'use strict';
+const {randomUUID}=require('node:crypto');
+const {validApp}=require('./freefall-execution');
+
+const verifiedOutcomes = new Set(['task complete','text verified','control verified','note saved','playing verified','pause verified']);
+const knownOutcomes = new Set([
+  ...verifiedOutcomes,'cancelled','partial','unknown','unverified','draft retained','task failed',
+  'gaming pause','helper failed','no action','controls unavailable','invalid text','window unavailable',
+  'window changed','step limit','invalid response','provider failed','display unavailable','tab unavailable','ambiguous tab','tab not exposed','player unavailable','playback unverified','tool unavailable',
+]);
+
+const goals=['tab','app','selection','focus','draft','play','resume','pause','other'];
+const media=new Set(['play','resume','pause']);
+function outcomeFor(job,result) {
+  const value=result?.outcome;
+  if (!knownOutcomes.has(value)) return 'unverified';
+  if (!verifiedOutcomes.has(value)) return value;
+  if (job.brief) return value==='task complete' && result.reply ? value : 'unverified';
+  if (media.has(job.goal)) {
+    return value===(job.goal==='pause'?'pause verified':'playing verified') ? value : 'partial';
+  }
+  if (value==='control verified')
+    return job.goal && job.goal!=='other' && result.evidence===job.goal ? value : 'partial';
+  return value==='text verified' && (!job.goal || job.goal==='draft') ? value : 'partial';
+}
+
+// One writer, with a separate worker for independent observations. No model sits in the scheduler.
+function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{},describe}) {
+  const active=new Map(), waiting=[], finished=new Map(), requests=new Map(), listeners=new Set();
+  let last=null,screen=null,closed=false;
+  const info=({id,mode,status})=>({id,mode,status});
+  function emit(event) {
+    for (const fn of listeners) { try { fn(event); } catch { /* UI detachment cannot stop work. */ } }
+  }
+  function finish(job,outcome,findings) {
+    job.status=verifiedOutcomes.has(outcome)?'complete':outcome==='cancelled'?'cancelled':
+      ['partial','draft retained'].includes(outcome)?'partial':'unknown';
+    last={...info(job),outcome};
+    finished.set(job.id,last);
+    if (finished.size>100) finished.delete(finished.keys().next().value);
+    if (findings) screen={id:job.id,text:findings};
+    metric('goal finished',Date.now()-job.created);
+    emit({...last,brief:job.brief,findings,goal:job.goal});
+  }
+  function pump() {
+    if (closed || !current()) return;
+    for (const lane of new Set([worker,read].filter(Boolean))) {
+      if (active.has(lane)) continue;
+      const index=waiting.findIndex(job=>job.lane===lane);
+      if (index<0) continue;
+      const job=waiting.splice(index,1)[0];
+      active.set(lane,job);
+      job.status='active';
+      emit(info(job));
+      setImmediate(async()=>{
+        let outcome='unverified',findings;
+        const timer=setTimeout(()=>stop(job),timeout);
+        timer.unref();
+        try {
+          if (!job.stopped && !closed && current()) {
+            const {id,mode,task,brief}=job;
+            job.started=true;
+            metric('worker started',Date.now()-job.created);
+            if (job.raw) {
+              job.describe=new AbortController();
+              const {app,goal,subject}=await describe(task,job.describe.signal);
+              if (!goal || validate({task,brief,goal,subject,app}) || job.stopped || closed || !current()) return;
+              Object.assign(job,{app,goal,subject});
+            }
+            const {app,goal,subject}=job;
+            const result=await lane.request(lane.token,{id,mode,task,app,goal,subject,brief,delegated:true,detailed:true});
+            if (!job.stopped && current() && !closed) {
+              outcome=outcomeFor(job,result);
+              if (brief && outcome==='task complete' && typeof result.reply==='string')
+                findings=result.reply.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/gu,' ').trim().slice(0,480);
+            }
+          }
+        } catch { /* Never replay a possibly dispatched operation. */ }
+        finally {
+          clearTimeout(timer);
+          active.delete(lane);
+          finish(job,job.stopped && !job.started?'cancelled':outcome,findings);
+          pump();
+        }
+      });
+    }
+  }
+  function validate({task,app,goal,subject,brief}) {
+    if (typeof task!=='string' || !task.trim() || task.length>(brief?800:12000) || /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(task))
+      return 'Check the length and format of the task.';
+    if ((!brief || app!==undefined) && (!validApp(app)||app.trim()!==app)) return 'Name the target app explicitly. No action taken.';
+    if (goal!==undefined && (!goals.includes(goal)||brief)) return 'Invalid goal.';
+    if (subject!==undefined && (typeof subject!=='string'||subject.length>180||/[\x00-\x1f\x7f]/.test(subject))) return 'Invalid target.';
+    if (media.has(goal) && !subject?.trim()) return 'Name the requested media or specify current.';
+  }
+  function submit(input) {
+    if (closed||!current()) return {ok:false,text:'Desktop access unavailable.'};
+    const {requestId,task,app,brief=false,goal,subject}=input;
+    if (requestId && requests.has(requestId)) return requests.get(requestId);
+    const raw=!!describe && input.raw===true && !brief;
+    const problem=validate(raw?{task,app:'Desktop'}:input);
+    if (problem) return {ok:false,text:problem};
+    if (waiting.length>=8) return {ok:false,text:'The task queue is full. No action taken.'};
+    const id=randomUUID().replaceAll('-','');
+    const job={id,task,app,goal,subject,brief,raw,mode:brief?'view':'act',lane:brief && read || worker,
+      status:'queued',created:Date.now()};
+    if (brief) screen=null;
+    waiting.push(job);
+    pump();
+    const receipt={ok:true,id,text:'Desktop task '+(job.status==='active'?'started':'queued')+'. ID: '+id+'. Return now. Results will arrive automatically.'};
+    if (requestId) {
+      requests.set(requestId,receipt);
+      if (requests.size>512) requests.delete(requests.keys().next().value);
+    }
+    return receipt;
+  }
+  function stop(job) {
+    if (job.stopped) return;
+    job.stopped=true;
+    job.describe?.abort();
+    if (job.started) job.lane.cancel();
+  }
+  function cancel(id) {
+    const i=waiting.findIndex(job=>job.id===id);
+    if (i>=0) {
+      finish(waiting.splice(i,1)[0],'cancelled');
+      return {ok:true,text:'Queued task cancelled.'};
+    }
+    const job=[...active.values()].find(a=>a.id===id);
+    if (!job) return {ok:false,text:finished.has(id)?'That task is already terminal.':'No active or queued task has that ID.'};
+    stop(job);
+    return {ok:true,text:'Stop requested. Check the result before retrying.'};
+  }
+  function update(id,input) {
+    const job=waiting.find(j=>j.id===id)||[...active.values()].find(j=>j.id===id);
+    if (!job||job.stopped) return {ok:false,text:'This task is no longer editable.'};
+    const next={task:input.task,app:input.app,goal:input.goal,subject:input.subject,brief:job.brief};
+    const problem=validate(next);
+    if (problem) return {ok:false,text:problem};
+    if (job.started) {
+      stop(job);
+      return {ok:false,text:'Stopped the active task. Recheck what happened before starting the correction.'};
+    }
+    Object.assign(job,next);
+    return {ok:true,text:'Task updated.'};
+  }
+  function status(id) {
+    const running=[...active.values()].map(info);
+    return {active:running.find(j=>j.id===id)||running[0]||null,running,queued:waiting.map(info),
+      last:id?finished.get(id)??null:last,screen:screen && (!id||id===screen.id)?screen.text:null};
+  }
+  function close() {
+    closed=true;
+    for (const job of waiting.splice(0)) finish(job,'cancelled');
+    for (const job of active.values()) stop(job);
+    for (const job of active.values()) emit({...info(job),outcome:'unverified'});
+    listeners.clear();
+    for (const lane of new Set([worker,read])) lane?.end?.();
+    screen=null;
+  }
+  function deliveryFailed(id) {
+    const item=finished.get(id);
+    if (item) item.delivery='failed';
+  }
+  return {submit,status,cancel,update,close,deliveryFailed,
+    forgetScreen(id){if(screen?.id===id)screen=null;},
+    listen(fn){listeners.add(fn);return ()=>listeners.delete(fn);}};
+}
+module.exports={orchestrator,goals,outcomeFor};

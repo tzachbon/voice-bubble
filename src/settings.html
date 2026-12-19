@@ -27,7 +27,7 @@
         <button type="button" id="providerTab" aria-pressed="false">Computer</button>
       </nav>
       <div id="server" hidden>
-        <label for="serverUrl">Server address</label>
+        <label for="serverUrl">Server address (optional for direct voice)</label>
         <input id="serverUrl" type="url" autocomplete="off" spellcheck="false" placeholder="https://your-server.example:8464">
         <p class="hint">Only connect to a server you trust with your voice.</p>
       </div>
@@ -161,7 +161,7 @@
       <div id="provider" hidden>
         <label class="login"><input id="computer" type="checkbox"> Enable the on-device agent</label>
         <div id="freefallOptions" hidden>
-          <label for="freefallProvider">Freefall planner</label>
+          <label for="freefallProvider">Desktop reasoning provider</label>
           <select id="freefallProvider" aria-describedby="freefallHint">
             <option value="">Off</option>
             <option value="ollama">Local Ollama · Qwen</option>

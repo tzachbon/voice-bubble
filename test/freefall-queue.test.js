@@ -22,7 +22,12 @@ const accept = async promise => {
   assert.ok(result.done,'queued desktop goals must be acknowledged without waiting for execution');
   return result.value;
 };
-const act = (tools,task) => accept(tools.run('act',task,'T3 Code'));
+const nextTurn=()=>new Promise(resolve=>setImmediate(resolve));
+const act = async(tools,task) => {
+  const receipt=await accept(tools.run('act',task,'T3 Code',{goal:task.startsWith('Draft')?'draft':'selection'}));
+  await nextTurn();
+  return receipt;
+};
 const tick = async (check, label) => {
   for (let i=0;i<30;i++) {
     if (check()) return;
@@ -68,7 +73,7 @@ test('Codex queues act goals FIFO and context reports stable IDs while the write
   assert.deepEqual(context.active,{id:firstId,mode:'act',status:'active'});
   assert.deepEqual(context.queued,[{id:secondId,mode:'act',status:'queued'}]);
 
-  replies[0].resolve({outcome:'control verified',reply:'do not expose this app text'});
+  replies[0].resolve({outcome:'control verified',evidence:'selection',reply:'do not expose this app text'});
   await tick(()=>f.calls.filter(call=>call.req).length===2);
   assert.equal(f.events.filter(([id,mode,outcome])=>id===secondId&&mode==='act'&&outcome===undefined).length,1);
   const afterFirst=JSON.parse((await f.tools.run('context','')).text);
@@ -132,7 +137,7 @@ test('Codex can cancel queued and active IDs without replaying a late native res
   assert.ok(appended.every(text=>!text.includes('private')&&!text.includes('goal')));
 });
 
-test('mute and session end cancel queued work and invalidate late replies',windowsFreefall,async()=>{
+test('revoking the session invalidates late replies even after unmuting',windowsFreefall,async()=>{
   let isCurrent=true;
   const replies=[];
   const appended=[];
@@ -162,6 +167,7 @@ test('Freefall requires an explicit target app and removes the T3-only shortcuts
   assert.equal((await f.tools.run('act','Open a conversation')).ok,false);
   const accepted=await f.tools.run('act','Open the named conversation','T3 Code');
   assert.equal(accepted.ok,true);
+  await nextTurn();
   assert.equal(f.calls.find(call=>call.req).req.app,'T3 Code');
   await f.tools.cancel();
 });
@@ -177,7 +183,7 @@ test('Freefall stays off unless Windows Codex has computer access and a selected
     assert.ok(!f.tools.modes.includes('cancel'));
     assert.equal(f.tools.modes.includes('t3_draft'),settings.computer);
   }
-  if (process.platform!=='win32') {
+  if (!['win32','darwin'].includes(process.platform)) {
     const f=queueFixture({settings:freefallSettings});
     assert.equal(f.tools.requiresTargetApp,false);
   }
@@ -213,6 +219,26 @@ function codexFixture(tools) {
   return {answer,controller,sent,emit,reply,begin};
 }
 
+test('orchestrated calls require a goal and carry task IDs for cancellation and status',async()=>{
+  const calls=[];
+  const f=codexFixture({modes:['act','context','cancel'],requiresTargetApp:true,orchestrated:true,
+    run:async(...args)=>{calls.push(args);return {ok:true,text:'accepted'};}});
+  f.begin();
+  await f.answer;
+  const schema=f.sent.find(m=>m.method==='thread/start').params.dynamicTools[0].inputSchema;
+  assert.deepEqual(schema.then.required,['app','goal']);
+  const id='a'.repeat(32);
+  for(const [index,args] of [{mode:'act',app:'Browser'},{mode:'context',id},{mode:'cancel',id},
+    {mode:'act',app:'Browser',goal:'play',subject:'Mix'}].entries()){
+    f.emit({id:30+index,method:'item/tool/call',params:{threadId:'ours',tool:'voice_bubble',callId:String(index),arguments:{task:'test',...args}}});
+  }
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls.slice(0,2),[['context',id],['cancel',id]]);
+  assert.equal(calls.length,3);
+  assert.equal(calls[2][3].goal,'play');
+  f.controller.abort();
+});
+
 test('Codex requires app for actions, accepts it for inspection, and rejects it on unrelated tools',async()=>{
   const calls=[];
   const f=codexFixture({modes:['act','view','brief','context','cancel'],requiresTargetApp:true,run:async(...args)=>{
@@ -228,8 +254,8 @@ test('Codex requires app for actions, accepts it for inspection, and rejects it 
   invoke(20,{mode:'act',task:'Open the chat'});
   invoke(21,{mode:'view',task:'Open or locate T3 and inspect what the user has inside.',app:'T3'});
   invoke(22,{mode:'act',task:'Open the chat',app:'T3 Code'});
-  invoke(23,{mode:'context',task:'Last job',app:'T3'});
-  invoke(24,{mode:'brief',task:'Check progress',app:'T3 Code'});
+  invoke(23,{mode:'context',task:'Last job',app:'T3',subject:'build'});
+  invoke(24,{mode:'brief',task:'Check progress',app:'T3 Code',subject:'build'});
   invoke(25,{mode:'view',task:'Inspect it',app:'   '});
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(calls,[['view','Open or locate T3 and inspect what the user has inside.','T3'],
@@ -237,16 +263,18 @@ test('Codex requires app for actions, accepts it for inspection, and rejects it 
   f.controller.abort();
 });
 
-test('a status check for an in-flight ID receives its verified result without delaying new requests',windowsFreefall,async()=>{
+test('status returns immediately during work and remembers the exact verified result afterward',windowsFreefall,async()=>{
   const work=pending();
   const f=queueFixture({settings:freefallSettings,request:()=>work.promise});
-  const first=await f.tools.run('act','Find the music tab','Browser');
+  const first=await f.tools.run('act','Find the music tab','Browser',{goal:'tab'});
   const id=taskId(first.text);
   const check=f.tools.run('context','Check whether task '+id+' is finished.','Browser');
   const second=await accept(f.tools.run('act','Select Inbox','Browser'));
   assert.match(second.text,/queued/);
-  work.resolve({outcome:'control verified',reply:'private'});
-  const result=JSON.parse((await check).text);
+  assert.equal(JSON.parse((await check).text).active.id,id);
+  work.resolve({outcome:'control verified',evidence:'tab',reply:'private'});
+  await tick(()=>f.events.some(([task,,outcome])=>task===id&&outcome));
+  const result=JSON.parse((await f.tools.run('context',id)).text);
   assert.equal(result.last.id,id);
   assert.equal(result.last.outcome,'control verified');
 });
@@ -279,6 +307,7 @@ test('Freefall tells the caller why a job failed without sending private reply t
   assert.doesNotMatch(summaries[0],/private/);
   const view=await f.tools.run('view','What is on my screen?');
   assert.ok(view.ok);
+  await nextTurn();
   assert.equal(f.calls[1].req.brief,true);
 });
 
@@ -297,6 +326,7 @@ test('spoken update acknowledges immediately and hands the findings back to the 
       arguments:{mode:'brief',task:'Give me a status update on the current release.'}}});
     await tick(()=>voice.sent.some(m=>m.id===92));
     assert.equal(voice.sent.find(m=>m.id===92).result.success,true);
+    await nextTurn();
     assert.equal(queue.calls[0].req.mode,'view');
     assert.equal(queue.calls[0].req.brief,true);
     assert.ok(!voice.sent.some(m=>m.method==='thread/realtime/appendSpeech'));
@@ -325,6 +355,7 @@ test('screen questions use the selected Freefall queue and can be tracked while 
   const job=JSON.parse((await f.tools.run('context','')).text).active;
   assert.equal(job.mode,'view');
   assert.equal(job.id,taskId(view.text));
+  await nextTurn();
   assert.equal(f.calls[0].req.brief,true);
   work.resolve({outcome:'task complete',reply:'ok'});
   await tick(()=>f.events.some(e=>e[2]==='task complete'));
@@ -378,6 +409,7 @@ test('inspection routing cannot turn dictation, navigation or a mismatched app i
   for(const [task,app] of [['Type "open T3 and take a look inside" into Message','T3'],
     ['Open the Look Inside chat in T3','T3'],['Open T3 and inspect it','Editor'],['Open T3 and type "hello" into Message','T3']]){
     await f.tools.run('act',task,app);
+    await nextTurn();
     assert.equal(f.calls.at(-1).req.mode,'act');
   }
 });
@@ -386,13 +418,18 @@ test('window inspection preserves the app through the queue even if the question
   const f=queueFixture({settings:freefallSettings});
   for(const mode of ['view','brief']){
     assert.ok((await f.tools.run(mode,'What is happening here?','T3 Code')).ok);
+    await nextTurn();
     assert.equal(f.calls.at(-1).req.app,'T3 Code');
+    await nextTurn();
     assert.equal(f.calls.at(-1).req.brief,true);
   }
   await f.tools.run('act','Open T3 if needed and inspect what is visible.','T3 Code');
+  await nextTurn();
   assert.equal(f.calls.at(-1).req.brief,true);
   await f.tools.run('act','Open Editor and look inside','Editor');
+  await nextTurn();
   assert.equal(f.calls.at(-1).req.app,'Editor');
+  await nextTurn();
   assert.equal(f.calls.at(-1).req.brief,true);
 });
 

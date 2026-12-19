@@ -365,7 +365,7 @@ function createFreefallExecution({ app, task, signal, command, tabs, site, resol
         await findTarget();
         if (targets.length!==1) throw Error('Ambiguous target');
         await present(targets[0].id);
-        result={outcome:'control verified',reply:'The requested app is already open.'};
+        result={evidence:'app',outcome:'control verified',reply:'The requested app is already open.'};
         return {done:true};
       }
       if (await findTarget()) throw Error('Window changed');
@@ -377,7 +377,7 @@ function createFreefallExecution({ app, task, signal, command, tabs, site, resol
       if (!started?.window || !sameWindow(started.window,window)) throw Error('Unverified');
       if (opening() !== 'only') return {done:false};
       await present(window.id);
-      result={outcome:'control verified',reply:'The requested app is open.'};
+      result={evidence:'app',outcome:'control verified',reply:'The requested app is open.'};
       return {done:true};
     }
     if (forbiddenAction.test(observed.name)) throw Error('Manual action');
@@ -401,7 +401,7 @@ function createFreefallExecution({ app, task, signal, command, tabs, site, resol
       await findTarget(item.window);
       await present(item.window);
       if (page) await verifySite('Unverified');
-      result={outcome:'control verified',reply:'I verified the selected tab.'};
+      result={evidence:'tab',outcome:'control verified',reply:'I verified the selected tab.'};
       return {done:true};
     }
     const open = (isT3 && hasComposer(items, title)) || item.selected;
@@ -417,7 +417,7 @@ function createFreefallExecution({ app, task, signal, command, tabs, site, resol
       postClick = after;
       return { done: false };
     }
-    result = { outcome: 'control verified', reply: 'The requested item is selected.' };
+    result = {evidence:'selection', outcome: 'control verified', reply: 'The requested item is selected.' };
     return { done: true };
   }
 
@@ -450,7 +450,7 @@ function createFreefallExecution({ app, task, signal, command, tabs, site, resol
     const fields = after.filter(candidate => editable(candidate) && words(candidate.name) === words(item.name));
     if (fields.length !== 1 || !fields[0].focused) throw Error('Unverified');
 
-    result = { outcome: 'control verified', reply: 'The requested field is focused.' };
+    result = {evidence:'focus', outcome: 'control verified', reply: 'The requested field is focused.' };
     return { done: true };
   }
 

@@ -33,13 +33,16 @@ test('legacy settings load with Freefall off, and a chosen route persists safely
   assert.equal(loadSettings(file).freefallProvider, '');
 });
 
-test('Freefall activates only for an opted-in Windows Codex computer session', () => {
+test('desktop reasoning is portable and requires explicit enrollment outside Codex Voice', () => {
   const selected = { voice: 'codex', computer: true, freefallProvider: 'ollama' };
   assert.equal(freefallEnabled(selected, 'win32'), true);
   assert.equal(freefallEnabled({ ...selected, freefallProvider: '' }, 'win32'), false);
   assert.equal(freefallEnabled({ ...selected, computer: false }, 'win32'), false);
   assert.equal(freefallEnabled({ ...selected, voice: 'self' }, 'win32'), false);
-  assert.equal(freefallEnabled(selected, 'darwin'), false);
+  assert.equal(freefallEnabled(selected, 'darwin'), true);
+  assert.equal(freefallEnabled({...selected,voice:'live',desktopTasks:true},'darwin'),true);
+  assert.equal(freefallEnabled({...selected,voice:'live'},'win32'),false);
+  assert.equal(freefallEnabled(selected,'linux'),false);
 });
 
 test('changing the planner route or its selected ChatGPT model resets existing access', () => {
@@ -206,6 +209,27 @@ test('main settings save accepts fresh local and subscription routes without API
   saved = loadSettings(path.join(dir, 'settings.json'));
   assert.equal(saved.freefallProvider, 'chatgpt');
   assert.equal(saved.planModel, 'plan-model-2');
+  vm.runInContext(`
+    globalThis.closed=0;
+    transcript={disable(){}};
+    setupRecording=()=>{};
+    globalThis.destroyed=0;
+    globalThis.mockBubble=()=>({setOpacity(){},destroy(){destroyed++}});
+    bubble=mockBubble();
+    desktopTasks={close(){closed++}};
+    plan.logout=async()=>true;
+  `,context);
+  assert.equal((await handlers.get('settings:plan')(event,'logout')).revoked,true);
+  assert.equal(context.closed,1);
+  for (const serverUrl of ['', 'https://voice.example/']) {
+    vm.runInContext('bubble=mockBubble();desktopTasks={close(){closed++}}',context);
+    const result=await save(event,{...values('ollama'),serverUrl});
+    assert.equal(result.ok,true,result.error);
+    assert.equal(vm.runInContext('localPage()',context),!serverUrl);
+    assert.equal(loadSettings(path.join(dir,'settings.json')).serverUrl,serverUrl);
+  }
+  assert.equal(context.destroyed,2);
+  assert.equal(context.closed,3);
 });
 
 

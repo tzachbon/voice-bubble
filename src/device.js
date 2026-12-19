@@ -28,6 +28,9 @@ function readKey(settings, storage) {
 }
 
 const failures = new Map([
+  ['No player',['player unavailable','I could not identify a matching player.']],
+  ['Playback uncertain',['playback unverified','I could not verify playback.']],
+  ['Tool unavailable',['tool unavailable','This device does not have a connected tool for that request.']],
   ['Field unavailable', ['controls unavailable', 'I need an empty, editable field that supports background typing. I left its contents alone.']],
   ['Destination unclear', ['no action', 'I couldn’t tell which input you meant. Name the app and field, then tell me what to type.']],
   ['Manual action', ['no action', 'I left that confirmation or submission for you. Nothing was clicked.']],
@@ -77,12 +80,17 @@ function deviceSession({ settings, current, approve, execute, reports, onProgres
       busy = true;
       const started = Date.now();
       reports?.record(req.mode);
-      const finish = (outcome, reply) => {
+      const finish = (outcome, reply, evidence) => {
         reports?.record(outcome, Date.now() - started);
-        return req.detailed === true ? { outcome, reply } : reply;
+        return req.detailed === true ? { outcome, reply, ...(evidence && {evidence}) } : reply;
       };
+      let firstAction=true;
       const progress = phase => {
         if (!current() || signal.aborted) return;
+        if(firstAction && ['using control','entering text','reading tabs','reading screen'].includes(phase)) {
+          reports?.record('first action',Date.now()-started);
+          firstAction=false;
+        }
         reports?.record(phase, Date.now() - started);
         onProgress?.(token, req.id, phase);
       };
@@ -97,7 +105,7 @@ function deviceSession({ settings, current, approve, execute, reports, onProgres
         if (!allowed) return finish('cancelled','The confirmation was declined or closed.');
         const reply = await execute(req, signal, progress);
         if (!current() || signal.aborted) return interrupted();
-        if (typeof reply === 'object') return finish(reply.outcome, reply.reply);
+        if (typeof reply === 'object') return finish(reply.outcome, reply.reply, reply.evidence);
         return finish(req.mode === 'act' ? 'text verified' : 'task complete', reply.slice(0, 600));
       } catch (e) {
         if (signal.aborted || !current()) return interrupted();
@@ -117,15 +125,14 @@ async function findAppWindow(signal, name) {
   const mac = process.platform === 'darwin';
   if (!mac && process.platform !== 'win32') return null;
   const t3 = appMatches(name,'T3');
-  if (mac && !t3) return null;
   const exe = mac ? '/usr/bin/osascript' : path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe');
   const args = mac ? ['-l','JavaScript','-e',
-    "ObjC.import('CoreGraphics'); ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(17,0)).filter(w=>w.kCGWindowLayer===0 && /^T3([ -]?Code)?( \\(Nightly\\))?$/i.test(w.kCGWindowOwnerName)).map(w=>w.kCGWindowNumber).join(',')"]
+    "ObjC.import('CoreGraphics'); ObjC.import('Foundation'); const name=ObjC.unwrap($.NSProcessInfo.processInfo.environment.objectForKey('VB_TARGET_APP')); ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(17,0)).filter(w=>w.kCGWindowLayer===0 && (name==='T3' ? /^T3([ -]?Code)?( \\(Nightly\\))?$/i.test(w.kCGWindowOwnerName) : w.kCGWindowOwnerName.toLowerCase()===name.toLowerCase())).map(w=>w.kCGWindowNumber).join(',')"]
     : ['-NoProfile','-NonInteractive','-Command',
       (t3 ? "Get-Process -Name 'T3*' | Where-Object { $_.ProcessName -match '^T3([ -]?Code)?( \\(Nightly\\))?$' }"
           : "Get-Process | Where-Object { $_.ProcessName -eq $env:VB_TARGET_APP }") +
       " | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { '{0}:{1}:{2}' -f $_.MainWindowHandle.ToInt64(),$_.Id,$_.StartTime.Ticks }"];
-  const env = {...process.env, VB_TARGET_APP:appMatches(name,'Chrome')?'chrome':name.replace(/\.exe$/i,'')};
+  const env = {...process.env, VB_TARGET_APP:mac&&t3?'T3':appMatches(name,'Chrome')?(mac?'Google Chrome':'chrome'):name.replace(/\.exe$/i,'')};
   const result = await run(exe,args,{windowsHide:true,signal,timeout:3000,env}).catch(()=>null);
   const id = result?.stdout.trim();
   return (mac ? /^[1-9]\d*$/ : /^[1-9]\d*:\d+:\d+$/).test(id) ? id : null;
@@ -135,7 +142,7 @@ function asksForT3(task) {
   return /\b(?:open|locate|at|in|on|see|read|check|describe|summari[sz]e|show me|look into|inspect|view|what['’]s happening with)\s+(?:(?:the|my|this|um|uh|at)\W+){0,6}t[ -]?(?:3|three)\b|^\s*t[ -]?(?:3|three)\b/i.test(task);
 }
 
-function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, appWindow = findAppWindow, command, tabs, siteReader, freefall: freefallOverrides } = {}) {
+function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, appWindow = findAppWindow, command, tabs, siteReader, browserContext={}, freefall: freefallOverrides } = {}) {
   const { app, safeStorage, dialog, desktopCapturer, screen } = electron;
   const guard = settings.allowDuringGames === true ? signal => signal.throwIfAborted() : checkAccess;
   const binary = app.isPackaged
@@ -144,12 +151,11 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
   let display, targetApp;
   let approvedDraft;
   let approvedFreefall;
-  let browser;
   const readSite=siteReader ?? (command ? undefined : require('./site-tab').siteReader);
   function resetBrowser() {
-    clearTimeout(browser?.timer);
-    browser?.reader.close();
-    browser=undefined;
+    clearTimeout(browserContext.active?.timer);
+    browserContext.active?.reader.close();
+    browserContext.active=undefined;
   }
   const routine = settings.voice==='codex' && settings.handsFree===true && settings.routineActions===true;
   const useFreefall = req => freefallEnabled(settings, process.platform) && req.delegated === true &&
@@ -206,7 +212,10 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
       const delegated = settings.voice === 'codex' && req.mode === 'act' && req.delegated === true;
       approvedFreefall = null;
       if (useFreefall(req)) {
-        const dependencies = freefallOverrides || {...require('./freefall-bridge'), ...require('./freefall-provider')};
+        const {capabilities,portable}=require('./workers');
+        const availableTools=capabilities({packaged:!!app.isPackaged,access:settings.computer});
+        const dependencies = freefallOverrides || {...require('./freefall-provider'),
+          runFreefall:availableTools.includes('freefall')?require('./freefall-bridge').runFreefall:portable};
         const configuration = freefallConfiguration();
         let available = false;
         try {
@@ -218,10 +227,15 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         if (!available || !current() || !sameFreefallConfiguration(configuration)) throw Error('Freefall unavailable');
         const listTabs=view && readSite && /\btabs\b/i.test(req.task) &&
           (targetApp ? appMatches(targetApp,'Chrome') : /\bchrome\b/i.test(req.task));
-        const previous=!view && browser && sameFreefallConfiguration(browser.configuration)
-          ? followUp(browser.entries,req.app,req.task) : undefined;
-        if (!previous) resetBrowser();
-        approvedFreefall = { id: req.id, provider: settings.freefallProvider, configuration, dependencies, listTabs, previous };
+        const media=!view && ['play','resume','pause'].includes(req.goal);
+        if (media && (typeof req.subject!=='string'||!req.subject.trim()||req.subject.length>180)) throw Error('No player');
+        const followTask=req.goal==='tab' && /^[a-z0-9]{3,60}$/i.test(req.subject||'') && !/\bbackground\b/i.test(req.task)
+          ? 'Select the existing '+req.subject+' tab':req.task;
+        const previous=!view && !media && (!req.goal || req.goal==='tab') && browserContext.active && sameFreefallConfiguration(browserContext.active.configuration)
+          ? followUp(browserContext.active.entries,req.app,followTask) : undefined;
+        if (!previous && (!view || listTabs)) resetBrowser();
+        approvedFreefall = { id: req.id, provider: settings.freefallProvider, configuration, dependencies, listTabs, previous, media };
+        if (media) return routine || confirm('Control playback?',req.app+'\n'+req.goal+' '+req.subject,'Allow once',signal,false,true);
         if (listTabs) return confirm('List Chrome tabs?', 'Share the number of authorized tabs and site names with Codex Voice. Page titles and addresses stay on this PC.', 'List once', signal, true);
         if (previous && !routine) return confirm('Switch Chrome tabs?', 'Select the existing '+previous.label+' tab in Chrome.', 'Switch once', signal);
         if (view) {
@@ -230,7 +244,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
             '. A short summary goes to Codex Voice.', 'Check once', signal, true);
         }
         if (routine) return true;
-        return confirm('Let Freefall use this app?', req.app + '\n' + req.task + '\n\nThe selected provider may receive the app’s accessible control names and text.', 'Start task', signal);
+        return confirm('Let the desktop agent use this app?', req.app + '\n' + req.task + '\n\nThe selected provider may receive the app’s accessible control names and text.', 'Start task', signal, false, true);
       }
       const plan = req.mode === 'act' && !delegated && draftRequest(req.task);
       approvedDraft = null;
@@ -281,6 +295,12 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         if (!approved || approved.id !== req.id || approved.provider !== settings.freefallProvider) throw Error('Freefall unavailable');
         const dependencies = approved.dependencies;
         const stillAllowed = () => current() && sameFreefallConfiguration(approved.configuration);
+        if (approved.media) {
+          return require('./playback').playback(readSite?.(req.task,signal),req,async()=>{
+            await guard(signal);
+            if (!stillAllowed()) throw Error('Tool unavailable');
+          },progress,signal);
+        }
         if (approved.listTabs) {
           progress('reading tabs');
           const reader=readSite(req.task,signal);
@@ -289,11 +309,11 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
             signal.throwIfAborted();
             if (!pages || !stillAllowed()) throw Error('No tabs');
             const {entries,reply}=inventory(pages);
-            browser={reader,entries,configuration:approved.configuration,timer:setTimeout(resetBrowser,90000)};
-            browser.timer.unref();
+            browserContext.active={reader,entries,configuration:approved.configuration,timer:setTimeout(resetBrowser,90000)};
+            browserContext.active.timer.unref();
             return {outcome:'task complete',reply};
           } finally {
-            if (!browser) reader?.close();
+            if (!browserContext.active) reader?.close();
           }
         }
         const ask = async messages => {
@@ -323,15 +343,15 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
           return {outcome:'task complete',reply:result.findings};
         }
         const control = command || desktop(binary, signal, activeSignal => activeSignal.throwIfAborted());
-        const tabReader=tabs || (!command && require('./windows-tabs')(signal));
+        const tabReader=tabs || (!command && process.platform==='win32' && require('./windows-tabs')(signal));
         let {task,app:target}=req;
         let site;
         if (approved.previous) {
           const previous=approved.previous;
-          const reader=browser?.reader;
+          const reader=browserContext.active?.reader;
           if (!reader) throw Error('Window changed');
-          clearTimeout(browser.timer);
-          browser=undefined;
+          clearTimeout(browserContext.active.timer);
+          browserContext.active=undefined;
           target='Chrome';
           task='Select the existing '+previous.label+' tab';
           site=async()=>{

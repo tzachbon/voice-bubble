@@ -37,7 +37,11 @@ let settingsWin = null;
 let onboarding = false;
 let state = 'hidden'; // 'hidden' | 'shown' | 'hiding'
 let askedMic = false;
-let device;
+let device, desktopTasks;
+const localOrigin='https://voice-bubble.invalid';
+const localPage=()=>!settings.serverUrl && ['live','codex'].includes(settings.voice);
+const pageUrl=()=>localPage()?localOrigin+'/index.html':bubbleUrl(settings.serverUrl).href;
+function stopTasks() { desktopTasks?.close(); desktopTasks=null; }
 let liveStartAllowed = false;
 const { suggestion } = require('./draft');
 let pendingMemory = '';
@@ -71,6 +75,7 @@ function endDevice() {
 }
 
 function setOrigin() {
+  if (localPage()) { origin=localOrigin; return; }
   try { origin = parseServerUrl(settings.serverUrl).origin; } catch { origin = null; }
 }
 
@@ -90,7 +95,18 @@ function registerHotkey(accelerator) {
 // ---- bubble window -------------------------------------------------------
 
 function bubbleSession() {
-  const ses = session.fromPartition('persist:bubble');
+  const ses = session.fromPartition(localPage()?'bubble-direct':'persist:bubble');
+  if (localPage() && !ses.directPageRegistered) {
+    ses.directPageRegistered=true;
+    ses.protocol.handle('https',request=>{
+      const url=new URL(request.url);
+      const files={'/index.html':'text/html','/direct.js':'text/javascript','/direct.css':'text/css'};
+      if (url.origin!==localOrigin || !Object.hasOwn(files,url.pathname) || request.method!=='GET') return new Response(null,{status:403});
+      const bytes=require('node:fs').readFileSync(path.join(__dirname,'direct',url.pathname.slice(1)));
+      return new Response(bytes,{headers:{'Content-Type':files[url.pathname]+'; charset=utf-8',
+        'Content-Security-Policy':"default-src 'none'; style-src 'self'; script-src 'self'; media-src blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}});
+    });
+  }
   ses.setPermissionRequestHandler((_wc, permission, callback, details) => {
     callback(allowPermission(permission, details.requestingUrl, details.mediaTypes, origin));
   });
@@ -134,8 +150,8 @@ function createBubble() {
   if (isMac) bubble.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   bubble.setOpacity(settings.opacity / 100);
   const wc = bubble.webContents;
-  wc.on('did-start-navigation', () => endDevice());
-  wc.on('render-process-gone', () => endDevice());
+  wc.on('did-start-navigation', () => {stopTasks();endDevice();});
+  wc.on('render-process-gone', stopTasks);
   wc.on('render-process-gone', endDevice);
   // Top-level navigations and redirects must stay on the configured origin.
   const guard = (e) => { if (e.isMainFrame && !sameOrigin(e.url, origin)) { e.preventDefault(); log('blocked navigation to'); } };
@@ -150,7 +166,7 @@ function createBubble() {
 }
 
 function loadBubblePage() {
-  const url = bubbleUrl(settings.serverUrl).href;
+  const url = pageUrl();
   log('loading');
   bubble.loadURL(url).catch(() => { /* reported by did-fail-load */ });
 }
@@ -182,6 +198,7 @@ async function showBubble() {
 function hideBubble() {
   if (!bubble || state !== 'shown') return Promise.resolve();
   state = 'hiding';
+  stopTasks();
   liveStartAllowed = false;
   endDevice();
   return new Promise((resolve) => {
@@ -209,7 +226,7 @@ ipcMain.on('bubble:request-hide', (e) => { if (bubble && e.sender === bubble.web
 
 function trustedPage(wc, frame) {
   return state === 'shown' && bubble?.isVisible() && wc === bubble.webContents && !!frame
-    && frame === wc.mainFrame && frame.url === bubbleUrl(settings.serverUrl).href;
+    && frame === wc.mainFrame && frame.url === pageUrl();
 }
 ipcMain.handle('bubble:record-start',(e,token)=>{
   if (!device?.recordable || device.token !== token || !trustedPage(e.sender,e.senderFrame)) return false;
@@ -218,7 +235,7 @@ ipcMain.handle('bubble:record-start',(e,token)=>{
 });
 ipcMain.handle('bubble:audio',(e,token,bytes)=>{
   if (!recording?.owns(token,e.senderFrame) || e.sender !== bubble?.webContents ||
-      e.senderFrame !== e.sender.mainFrame || e.senderFrame.url !== bubbleUrl(settings.serverUrl).href ||
+      e.senderFrame !== e.sender.mainFrame || e.senderFrame.url !== pageUrl() ||
       !(recording.closing || (device?.token===token && trustedPage(e.sender,e.senderFrame)))) return false;
   return recording.write(token,e.senderFrame,bytes);
 });
@@ -274,6 +291,25 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
   const current = () => device === session && trustedPage(sender, senderFrame);
   const freefallActive = freefallEnabled(settings, process.platform);
   const chatAccount = settings.planComputer || (freefallActive && settings.freefallProvider === 'chatgpt') ? account() : null;
+  if (freefallActive && !desktopTasks) {
+    const runtimeSettings=settings;
+    const browserContext={};
+    const authorized=()=>desktopTasks===runtime && trustedPage(sender,senderFrame) && !app.isQuitting;
+    const lane=()=>localAgent(require('electron'),bubble,runtimeSettings,authorized,{
+      plan:chatAccount,reports,drafts,browserContext,onProgress:(_,id,phase)=>{
+        if (authorized() && device) sender.send('bubble:progress',device.token,id,phase);
+      },
+    });
+    const runtime=require('./orchestrator').orchestrator({worker:lane(),read:lane(),current:authorized,
+      describe:async(task,signal)=>{
+        const {askFreefall}=require('./freefall-provider');
+        const answer=await askFreefall({settings:runtimeSettings,chatAccount,safeStorage:require('electron').safeStorage,
+          signal,messages:[{role:'system',content:'Describe the explicit user request as JSON only: {"app":"target app or site","goal":"'+require('./orchestrator').goals.join('|')+'","subject":"short title, or current for the current player"}. Supply one goal from those options. Use play/resume/pause for playback, even with navigation. If unclear return {}. Never invent permission or send.'},{role:'user',content:task}]});
+        return JSON.parse(answer);
+      },
+      metric:(event,ms)=>reports.record(event,ms)});
+    desktopTasks=runtime;
+  }
   const session = localAgent(require('electron'), bubble, settings, current, {
       plan: chatAccount, reports, drafts, onProgress: (token, id, phase) => sender.send('bubble:progress', token, id, phase),
     });
@@ -309,7 +345,7 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
         for (let i=0; i<50 && !signal.aborted && bubble.isFocused(); i++)
           await require('node:timers/promises').setTimeout(100);
         return !signal.aborted && current() && !bubble.isFocused();
-      });
+      },desktopTasks);
     session.codex.preferences = instructions;
     return {token:session.token,voice:'codex',computer:settings.computer,selection:!!session.selection,transcript:transcript.enabled()};
   }
@@ -353,9 +389,29 @@ ipcMain.on('bubble:metric', (e, token, event, ms) => {
 ipcMain.on('bubble:end', (e, token) => {
   if (trustedPage(e.sender, e.senderFrame) && token === device?.token) endDevice();
 });
+ipcMain.on('bubble:cancel-task',(e,token,id)=>{
+  if (device?.token===token && trustedPage(e.sender,e.senderFrame)) desktopTasks?.cancel(id);
+});
 ipcMain.handle('bubble:task', (e, token, request) => {
-  if (!device?.codex && trustedPage(e.sender, e.senderFrame)) return device?.request(token, request);
-  return '';
+  if (!device || device.codex || device.token!==token || !trustedPage(e.sender,e.senderFrame)) return '';
+  if (!desktopTasks || request?.mode==='capture') return device.request(token,request);
+  if (!require('./agent').validRequest(request)) return '';
+  const queue=desktopTasks;
+  const ack=queue.submit({task:request.task,brief:request.mode==='view',raw:true,requestId:token+'/'+request.id});
+  if (!ack.ok) return {reply:ack.text,outcome:'no action'};
+  const sender=e.sender,frame=e.senderFrame;
+  if (localPage()) sender.send('bubble:codex-task',token,ack.id,request.mode);
+  return new Promise(resolve=>{
+    function received(event) {
+      if (event?.id!==ack.id || !event.outcome) return;
+      detach();
+      if (device?.token!==token || !trustedPage(sender,frame)) return resolve('');
+      if (localPage()) sender.send('bubble:codex-task',token,ack.id,request.mode,event.outcome);
+      resolve({outcome:event.outcome,reply:event.findings||require('./codex-tools').summarize(event.outcome)});
+    }
+    const detach=queue.listen(received);
+    received(queue.status(ack.id).last);
+  });
 });
 
 // ---- settings window -----------------------------------------------------
@@ -428,6 +484,7 @@ ipcMain.handle('settings:plan', async (e,action) => {
       const next = {...settings,planVoice:false,planComputer:false,planModel:''};
       if (settings.planComputer || settings.freefallProvider === 'chatgpt') Object.assign(next,{handsFree:false,routineActions:false,allowDuringGames:false,editSelection:false});
       saveSettings(settingsFile,next);
+      stopTasks();
       settings = next;
       endDevice();
       await hideBubble();
@@ -481,15 +538,16 @@ ipcMain.handle('settings:save', async (e, values) => {
   if (!fromSettings(e)) return { ok: false, error: 'Not allowed' };
   let serverUrl;
   try {
-    serverUrl = parseServerUrl(values?.serverUrl).href;
+    serverUrl = !values?.serverUrl && ['codex','live'].includes(values?.voice) ? '' : parseServerUrl(values?.serverUrl).href;
+    if (serverUrl && parseServerUrl(serverUrl).origin===localOrigin) throw Error('Reserved local address.');
   } catch (err) {
     return { ok: false, error: err.message };
   }
   const hotkey = String(values?.hotkey ?? '').trim();
-  const selectedFreefallProvider = process.platform === 'win32'
-    ? normalizeFreefallProvider(values?.freefallProvider) : normalizeFreefallProvider(settings.freefallProvider);
+  const selectedFreefallProvider = normalizeFreefallProvider(values?.freefallProvider);
+  const enableTasks=!!selectedFreefallProvider && values?.computer===true;
   const freefallRequested = freefallEnabled({
-    voice: values?.voice, computer: values?.computer === true, freefallProvider: selectedFreefallProvider,
+    voice: values?.voice, desktopTasks:enableTasks, computer: values?.computer === true, freefallProvider: selectedFreefallProvider,
   }, process.platform);
   let agent;
   try {
@@ -535,14 +593,14 @@ ipcMain.handle('settings:save', async (e, values) => {
   const urlChanged = serverUrl !== settings.serverUrl;
   const launchAtLogin = typeof values.launchAtLogin === 'boolean' ? values.launchAtLogin : settings.launchAtLogin;
   const next = { serverUrl, hotkey, launchAtLogin, ...preferences(values), ...agent, ...voice, ...usage,
-    freefallProvider: selectedFreefallProvider };
+    desktopTasks:enableTasks, freefallProvider: selectedFreefallProvider };
   if (urlChanged) Object.assign(next, { displayName:'', memory:'', instructions:'', selection:false, editSelection:false });
   next.handsFree = keepAccess(settings, next, 'handsFree');
   next.routineActions = next.handsFree && next.voice === 'codex' && next.routineActions &&
     (settings.encryptedKey || '') === (next.encryptedKey || '');
   next.allowDuringGames = process.platform === 'win32' && keepAccess(settings, next, 'allowDuringGames');
   next.editSelection = next.editSelection && next.handsFree;
-  const reconnect = urlChanged || ['planVoice','planComputer','planModel','voice', 'freefallProvider', 'liveKey', 'liveSelection', 'selection', 'editSelection', 'computer', 'handsFree', 'routineActions', 'allowDuringGames', 'instructions', 'displayName', 'memory', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
+  const reconnect = urlChanged || ['desktopTasks','planVoice','planComputer','planModel','voice', 'freefallProvider', 'liveKey', 'liveSelection', 'selection', 'editSelection', 'computer', 'handsFree', 'routineActions', 'allowDuringGames', 'instructions', 'displayName', 'memory', 'apiBase', 'encryptedKey', 'model', 'visionModel'].some(k => settings[k] !== next[k]);
   try {
     saveSettings(settingsFile, next);
   } catch {
@@ -556,6 +614,8 @@ ipcMain.handle('settings:save', async (e, values) => {
     recording?.stop();
     setupRecording(next.serverUrl);
   }
+  const oldLocal=localPage();
+  if (reconnect) stopTasks();
   settings = next;
   bubble?.setOpacity(settings.opacity / 100);
   setOrigin();
@@ -564,7 +624,10 @@ ipcMain.handle('settings:save', async (e, values) => {
   if (reconnect && bubble) {
     endDevice();
     await hideBubble();
-    if (urlChanged) loadBubblePage();
+    if (oldLocal!==localPage()) {
+      bubble.destroy();
+      bubble=null;
+    } else if (urlChanged) loadBubblePage();
   }
   if (!bubble && !onboarding) createBubble();
   buildTrayMenu();
@@ -625,7 +688,7 @@ function buildTrayMenu() {
 
 app.on('second-instance', openSettings);
 app.on('window-all-closed', () => { /* stay in the tray */ });
-app.on('before-quit', () => { app.isQuitting = true; endDevice(); });
+app.on('before-quit', () => { app.isQuitting = true; stopTasks(); endDevice(); });
 app.on('will-quit', () => globalShortcut.unregisterAll());
 
 app.whenReady().then(() => {
