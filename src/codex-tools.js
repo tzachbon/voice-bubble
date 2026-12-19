@@ -53,13 +53,14 @@ function codexTools(session, settings, current, progress, confirmEdit) {
   let activeJob = null;
   const queue = [];
   const jobs = new Map();
-  const finished = new Set();
+  const finished = new Map();
   const valid = job => !job.controller.signal.aborted && !muted && current();
 
   function release(job) {
     jobs.delete(job.id);
-    finished.add(job.id);
-    while (finished.size > 100) finished.delete(finished.values().next().value);
+    finished.set(job.id,last);
+    job.completion.resolve();
+    while (finished.size > 100) finished.delete(finished.keys().next().value);
     job.task = '';
     job.app = '';
     job.controller = null;
@@ -171,7 +172,8 @@ function codexTools(session, settings, current, progress, confirmEdit) {
       return {ok:false,text:'Name the target app explicitly. No action taken.'};
     if (activeJob && queue.length >= 8) return {ok:false,text:'The task queue is full. No action taken.'};
     const id = randomUUID().replaceAll('-','');
-    const job = {id,mode:brief?'view':'act',brief,task,app,status:'queued',controller:new AbortController()};
+    const job = {id,mode:brief?'view':'act',brief,task,app,status:'queued',controller:new AbortController(),
+      completion:Promise.withResolvers()};
     jobs.set(id,job);
     if (activeJob) {
       queue.push(job);
@@ -191,9 +193,18 @@ function codexTools(session, settings, current, progress, confirmEdit) {
     }
     if (mode === 'context') {
       if (!freefall) return {ok:true,text:JSON.stringify({active:busy,last,screen})};
+      const id = task?.match(/\b[a-f0-9]{32}\b/i)?.[0].toLowerCase();
+      // Only an explicit poll for this job can wait. Voice and the queue stay available.
+      if (id && activeJob?.id === id) {
+        let timer;
+        await Promise.race([activeJob.completion.promise,new Promise(resolve=>{timer=setTimeout(resolve,2500);})]);
+        clearTimeout(timer);
+        if (muted || !current()) return;
+      }
       return {ok:true,text:JSON.stringify({
         active:activeJob ? {id:activeJob.id,mode:activeJob.mode,status:activeJob.status} : busy,
-        queued:queue.map(job=>({id:job.id,mode:job.mode,status:job.status})),last,screen,
+        queued:queue.map(job=>({id:job.id,mode:job.mode,status:job.status})),
+        last:id ? finished.get(id) ?? null : last,screen:id && last?.id!==id ? null : screen,
       })};
     }
     if (mode === 'cancel') {

@@ -233,8 +233,22 @@ test('Codex requires app for actions, accepts it for inspection, and rejects it 
   invoke(25,{mode:'view',task:'Inspect it',app:'   '});
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(calls,[['view','Open or locate T3 and inspect what the user has inside.','T3'],
-    ['act','Open the chat','T3 Code'],['brief','Check progress','T3 Code']]);
+    ['act','Open the chat','T3 Code'],['context','Last job','T3'],['brief','Check progress','T3 Code']]);
   f.controller.abort();
+});
+
+test('a status check for an in-flight ID receives its verified result without delaying new requests',windowsFreefall,async()=>{
+  const work=pending();
+  const f=queueFixture({settings:freefallSettings,request:()=>work.promise});
+  const first=await f.tools.run('act','Find the music tab','Browser');
+  const id=taskId(first.text);
+  const check=f.tools.run('context','Check whether task '+id+' is finished.','Browser');
+  const second=await accept(f.tools.run('act','Select Inbox','Browser'));
+  assert.match(second.text,/queued/);
+  work.resolve({outcome:'control verified',reply:'private'});
+  const result=JSON.parse((await check).text);
+  assert.equal(result.last.id,id);
+  assert.equal(result.last.outcome,'control verified');
 });
 
 test('Codex appends only a short assistant outcome and ignores append failure',async()=>{

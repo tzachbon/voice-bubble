@@ -1,6 +1,9 @@
 'use strict';
 const { t3App, stateOf } = require('./draft');
 const { controls: nativeControls } = require('./agent');
+const {execFile} = require('node:child_process');
+const path = require('node:path');
+const run = require('node:util').promisify(execFile);
 
 const blocked = /voice bubble|terminal|powershell|cmd(?:\.exe)?|console|devtools|1password/i;
 
@@ -20,6 +23,32 @@ function appMatches(actual, requested) {
   return appName(actual) === appName(requested) || (t3App.test(appName(actual)) && t3App.test(appName(requested)));
 }
 
+// Match the OS product name or executable, never a window title or a path
+// supplied by the model. Only machine-registered, installed programs qualify.
+async function registeredApp(app, signal) {
+  if (process.platform !== 'win32' || !validApp(app)) return null;
+  const script = [
+    "$roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }",
+    "Get-ChildItem 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths' | ForEach-Object {",
+    "  $file = [string]$_.GetValue('')",
+    "  $file = $file.Trim('\"')",
+    "  if ($file -notmatch '^[a-z]:\\\\[^:]+\\.exe$') { return }",
+    "  try { $file = [IO.Path]::GetFullPath($file) } catch { return }",
+    "  if (!($roots | Where-Object { $file.StartsWith($_+'\\',[StringComparison]::OrdinalIgnoreCase) })) { return }",
+    "  $item = Get-Item -LiteralPath $file -ErrorAction SilentlyContinue",
+    "  if ($item -and ($item.BaseName -eq $env:VB_APP -or $item.VersionInfo.ProductName -eq $env:VB_APP)) {",
+    "    [pscustomobject]@{name=$item.Name;product=$item.VersionInfo.ProductName;path=$item.FullName}",
+    "  }",
+    "} | ConvertTo-Json -Compress",
+  ].join('\n');
+  const exe=path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe');
+  const {stdout}=await run(exe,['-NoProfile','-NonInteractive','-Command',script],
+    {windowsHide:true,signal,timeout:5000,env:{...process.env,VB_APP:appName(app)}});
+  const entry=JSON.parse(stdout.trim()||'null');
+  return entry && validApp(entry.name) && validApp(entry.product) && [entry.name,entry.product].some(name=>appMatches(name,app))
+    ? entry : null;
+}
+
 function safeWindow(window, requested) {
   return window?.visible === true && window?.accessible === true &&
     /^w-[\w-]+$/.test(window.id || '') && Number.isSafeInteger(Number(window.pid)) && Number(window.pid) > 0 &&
@@ -32,13 +61,17 @@ function sameWindow(a, b) {
 }
 
 function navigation(item, isT3) {
-  return /^(?:threads|chats|conversations)$/i.test(item.group) &&
-    (/^(?:tab|listitem|treeitem|option)$/i.test(item.role) ||
+  if (!item.name?.trim() || item.name.startsWith('-') || item.name.length > 200 || forbiddenAction.test(item.name) ||
+      /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(item.name)) return false;
+  if (/^tab$/i.test(item.role)) return item.actions.includes('Click') || item.actions.includes('Select');
+  if (/^(?:listitem|treeitem)$/i.test(item.role) && item.actions.includes('Select')) return true;
+  return /^(?:threads|chats|conversations)$/i.test(item.group) && item.actions.includes('Click') &&
+    (/^(?:listitem|treeitem|option)$/i.test(item.role) ||
       (isT3 && item.role.toLowerCase() === 'button' && item.name.includes(', ')));
 }
 
 function chatName(item, isT3) {
-  return String(isT3 ? item.name.split(', ')[0] : item.name).trim();
+  return String(isT3 && /^button$/i.test(item.role) ? item.name.split(', ')[0] : item.name).trim();
 }
 
 function collect(root) {
@@ -58,7 +91,7 @@ function collect(root) {
 }
 
 function sameControl(a, b) {
-  return a.role === b.role && a.name === b.name && a.group === b.group;
+  return a.window === b.window && a.role === b.role && a.name === b.name && a.group === b.group;
 }
 
 function sameState(a, b) {
@@ -89,6 +122,7 @@ function parseDraft(task) {
   const prefix = task.slice(0,verb.index).trim();
   const destination = navigate ? prefix.replace(/(?:\b(?:and|then)|[,;.\s])+$/i, '').trim() : '';
   const trailing = /\b(?:in|into|at)\b/i.test(masked.slice(0,verb.index));
+  if (!quoted && before && !navigate && !trailing && !/^(?:please|can you|could you|would you)$/i.test(before)) return none;
   if (quoted) {
     const after = rest.slice(quoted[0].length).trimStart();
     if (!/^(?:in|into|at|to)\b/i.test(after) && (after || !trailing)) throw Error('Invalid text');
@@ -108,10 +142,12 @@ function parseDraft(task) {
   return {literal:rest.slice(0,split.index).trim(), destination, field, navigate};
 }
 
-function createFreefallExecution({ app, task, signal, command, checkAccess = async () => {}, current = () => true }) {
+function createFreefallExecution({ app, task, signal, command, resolveApp = registeredApp, checkAccess = async () => {}, current = () => true }) {
   if (!validApp(app) || typeof command !== 'function') throw Error('No such window');
   const {literal, destination, field, navigate} = parseDraft(task);
-  let target;
+  let targets;
+  let installed;
+  let launched = false;
   let openedChat;
   let postClick;
   let latest = new Map();
@@ -134,31 +170,46 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
   async function findTarget(change) {
     const windows = await native(['list-windows']);
     if (!Array.isArray(windows)) throw Error('No such window');
-    const matches = windows.filter(window => safeWindow(window, app));
-    if (matches.length > 1) throw Error('Ambiguous target');
-    if (!matches.length) throw Error('No such window');
-    if (target && !sameWindow(target, matches[0])) throw Error('Window changed');
-    if (target && target.title !== matches[0].title && change !== 'navigation') {
-      const dirty = change === 'write' && target.title && matches[0].title === '*' + target.title;
-      if (!dirty) throw Error('Window changed');
+    if (!targets && installed === undefined && !windows.some(w=>safeWindow(w,app))) {
+      installed = await resolveApp(app, signal);
+      signal?.throwIfAborted();
+      if (!current()) throw Error('Session ended');
     }
-    target = { ...matches[0] };
+    const matches = windows.filter(w=>safeWindow(w,app) || (installed && (safeWindow(w,installed.name) || safeWindow(w,installed.product))));
+    if (matches.length > 1 && (literal || focus || launched)) throw Error('Ambiguous target');
+    if (!matches.length) {
+      if (!targets && !launched && installed?.path && opening() &&
+          !windows.some(w=>appMatches(w.app_name,installed.name))) return null;
+      throw Error('No such window');
+    }
+    if (targets && matches.length !== targets.length) throw Error('Window changed');
+    for (const previous of targets || []) {
+      const current = matches.find(w=>sameWindow(previous,w));
+      if (!current) throw Error('Window changed');
+      const dirty = change === 'write' && previous.title && current.title === '*' + previous.title;
+      if (current.title !== previous.title && !dirty && change !== previous.id) throw Error('Window changed');
+    }
+    targets = matches.map(w=>({...w}));
     return matches[0];
   }
 
   async function readControls() {
     // Request the actual tree even when Electron activation guidance is inconclusive.
     // A missing or partial tree still stops the task.
-    const snapshot = await native(['snapshot', '--window-id', target.id, '-i', '--compact', '--force-electron-a11y']);
-    if (!snapshot?.tree || snapshot.complete === false) throw Error('No controls');
-    const items = collect(snapshot.tree);
+    const items = [];
+    for (const target of targets) {
+      const snapshot = await native(['snapshot', '--window-id', target.id, '-i', '--compact', '--force-electron-a11y']);
+      if (!snapshot?.tree || snapshot.complete === false) throw Error('No controls');
+      for (const item of collect(snapshot.tree)) items.push({...item,window:target.id});
+    }
     if (openedChat && !hasComposer(items, openedChat)) throw Error('Window changed');
     if (!items.length) throw Error('No controls');
     return items;
   }
 
   async function readFresh(change) {
-    await findTarget(change);
+    if (!await findTarget(change)) return null;
+    if (opening() === 'only') return [];
     const items = await readControls();
     await findTarget();
     return items;
@@ -171,6 +222,16 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
   const chatRequest = destination.replace(/^(?:please\s+)?(?:switch(?: to)?|navigate to|go to|open|select|click(?: on)?)\s+/i, '')
     .replace(/[.!?]\s+do not click send[.!?]?$/i, '');
   const fieldRequest = field ? field.replace(/^(?:in|into|at|to)\s+/i, '') : focus?.[1];
+
+  function opening() {
+    if (literal || focus) return false;
+    const goal = words(task).replace(/^(?:(?:can you|please|could you|would you) )*(?:open|start|launch|go to) (?:the )?/, '');
+    if (goal === words(task)) return false;
+    const names = [app,installed?.name,installed?.product].filter(Boolean).map(n=>words(appName(n)));
+    if (names.includes(goal)) return 'only';
+    return names.some(name=>goal.startsWith(name+' and ') || goal.startsWith(name+' then ') ||
+      goal.endsWith(' in '+name)) && 'continue';
+  }
 
   function resolveTarget(items, chat) {
     const request = chat ? chatRequest : fieldRequest;
@@ -202,17 +263,30 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
   }
 
   async function observe() {
-    // Reuse the verified chat readback for planning only. Each action still
-    // resolves a new native reference in freshControl before dispatch.
+    // Execution always refreshes the selected reference before dispatch.
     const items = postClick ?? await readFresh();
     postClick = undefined;
+    if (!items || opening() === 'only') {
+      const id=nextId++;
+      latest=new Map([[id,{application:true}]]);
+      return {controls:[{id,operation:'press',role:'button',name:'Open '+(installed?.product || app),
+        value:items ? '[already open]' : '',group:'Applications'}]};
+    }
     const chat = literal ? navigate && !openedChat : !focus;
-    const item = chat ? resolveTarget(items, true) : requestedEditor(items);
-    const id = nextId++;
-    latest = new Map([[id, item]]);
+    const choices = !chat ? [requestedEditor(items)] : literal ? [resolveTarget(items,true)] : destinations(items);
     const operation = chat ? 'press' : literal ? 'type' : 'focus';
-    return {controls:[{id, operation, literal:operation === 'type' ? literal : '',
-      role:item.role, name:item.name, value:!chat && !empty(item.value) ? '[non-empty]' : '', group:item.group}]};
+    latest = new Map(choices.map(item=>[nextId++,item]));
+    return {controls:Array.from(latest,([id,item])=>({id, operation, literal:operation === 'type' ? literal : '',
+      role:item.role, name:item.name, value:chat ? (item.selected ? '[selected]' : '') : empty(item.value) ? '' : '[non-empty]', group:item.group}))};
+  }
+
+  function destinations(items) {
+    const options=items.filter(item=>navigation(item,isT3));
+    if (!options.length) throw Error('No controls');
+    if (options.length<=50) return options;
+    const tokens=new Set(words(task).split(' '));
+    const score=item=>words(item.name).split(' ').filter(token=>tokens.has(token)).length;
+    return options.sort((a,b)=>score(b)-score(a)).slice(0,50);
   }
 
   async function freshControl(observed) {
@@ -228,25 +302,64 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
     return matches[0];
   }
 
+  async function present(id) {
+    if (literal || /\b(?:background|without (?:changing|taking|stealing|switching) focus)\b/i.test(task)) return;
+    const target=targets.find(w=>w.id===id);
+    if (!target) throw Error('Window changed');
+    if (target.is_focused) return;
+    await native(['focus-window','--headed','--window-id',target.id]);
+    await findTarget();
+    if (!targets.some(w=>w.id===id && w.is_focused===true)) throw Error('Unverified');
+  }
+
   async function executeClick(observed) {
+    if (observed.application) {
+      if (launched || !opening()) throw Error('Window changed');
+      if (targets && opening()==='only') {
+        await findTarget();
+        if (targets.length!==1) throw Error('Ambiguous target');
+        await present(targets[0].id);
+        result={outcome:'control verified',reply:'The requested app is already open.'};
+        return {done:true};
+      }
+      if (await findTarget()) throw Error('Window changed');
+      const entry=await resolveApp(app,signal);
+      if (!entry || entry.path!==installed.path || entry.name!==installed.name) throw Error('Window changed');
+      launched=true;
+      const started=await native(['launch',entry.path]);
+      const window=await findTarget();
+      if (!started?.window || !sameWindow(started.window,window)) throw Error('Unverified');
+      if (opening() !== 'only') return {done:false};
+      await present(window.id);
+      result={outcome:'control verified',reply:'The requested app is open.'};
+      return {done:true};
+    }
     if (forbiddenAction.test(observed.name)) throw Error('Manual action');
-    if (!navigation(observed, isT3) || !observed.actions.includes('Click')) throw Error('Unknown control');
+    if (!navigation(observed, isT3)) throw Error('Unknown control');
     const title = chatName(observed, isT3);
     if (forbiddenAction.test(title)) throw Error('Unknown control');
     const { items, item } = await freshControl(observed);
-    if (resolveTarget(items, true) !== item) throw Error('Window changed');
-    const open = hasComposer(items, title) || item.selected;
-    if (!open) await native(['click', item.ref]);
-    const after = await readFresh(open ? undefined : 'navigation');
-    const opened = hasComposer(after, title) || after.some(candidate => navigation(candidate, isT3) &&
-      words(chatName(candidate, isT3)) === words(title) && candidate.selected);
+    if (literal && resolveTarget(items, true) !== item) throw Error('Window changed');
+    const candidates=items.filter(c=>navigation(c,isT3));
+    const label=c=>words(chatName(c,isT3));
+    if (unique(candidates,c=>label(c)===label(item))!==item) throw Error('Destination unclear');
+    const goal=' '+words(destination)+' ';
+    const named=candidates.filter(c=>goal.includes(' '+label(c)+' '));
+    if (named.length && (!named.includes(item) || named.some(c=>label(c).length>label(item).length))) throw Error('Destination unclear');
+    const open = (isT3 && hasComposer(items, title)) || item.selected;
+    if (!open) await native(item.actions.includes('Select') ? ['select',item.ref,item.name] : ['click',item.ref]);
+    const after = await readFresh(open ? undefined : item.window);
+    const matching=after.filter(c=>navigation(c,isT3) && label(c)===label(item));
+    const opened = matching.length===1 && sameControl(item,matching[0]) &&
+      (matching[0].selected || (isT3 && hasComposer(after,title)));
     if (!opened) throw Error('Unverified');
+    if (/^tab$/i.test(item.role)) await present(item.window);
     if (literal) {
       openedChat = title;
       postClick = after;
       return { done: false };
     }
-    result = { outcome: 'control verified', reply: 'The requested conversation is open.' };
+    result = { outcome: 'control verified', reply: 'The requested item is selected.' };
     return { done: true };
   }
 
@@ -299,4 +412,4 @@ function createFreefallExecution({ app, task, signal, command, checkAccess = asy
   return { observe, execute, get result() { return result; } };
 }
 
-module.exports = { createFreefallExecution, validApp, appMatches };
+module.exports = { createFreefallExecution, validApp, appMatches, registeredApp };

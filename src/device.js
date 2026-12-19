@@ -288,6 +288,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
           return {outcome:'task complete',reply:result.findings};
         }
         const control = command || desktop(binary, signal, activeSignal => activeSignal.throwIfAborted());
+        progress('finding window');
         const execution = createFreefallExecution({
           app: req.app,
           task: req.task,
@@ -300,7 +301,10 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
           id: req.id,
           task: req.task,
           signal, ask,
-          observe: execution.observe,
+          observe: async () => {
+            progress('reading controls');
+            return execution.observe();
+          },
           execute: execution.execute,
           onProgress: progress,
         });

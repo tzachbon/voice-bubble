@@ -94,7 +94,9 @@ The selected planner receives the task and relevant accessible control names and
 
 Ask “Give me a status update” with the relevant work visible. Codex Voice acknowledges the request and queues a read-only Freefall check. When the job starts, the planner receives one screenshot of the display under the pointer, or the T3 window for a T3-specific question. This requires an image-capable model. For 9Router, status checks use the vision model under **Reasoning** if set, otherwise the configured action model. The voice model receives a short summary to explain conversationally. The status check cannot click or type. Without hands-free screen access, the app asks before capturing. Ask about the queue itself to check ongoing jobs without a new screenshot.
 
-Try “Switch to the Design chat in T3 Code” and “Type ‘Review this draft’ in the Message Design field in T3 Code.” You can keep speaking, ask for status or cancel work. Desktop jobs run one at a time. Enable hands-free access and the option for field focus, chat switching and drafts to skip prompts for those actions. Freefall can fill a named empty field. It cannot submit messages, run shell commands or click arbitrary screen coordinates. If an app hides its controls or a change can't be verified, check the app before asking again. Cancellation cannot undo an action already applied.
+Try “Go to Chrome and open the Plex tab” or “Switch to the Design chat in T3 Code.” Freefall can choose from up to 50 accessible navigation items across the requested app’s windows. The planner can see their labels, including tab titles. Voice Bubble checks the selected item again before reporting success. Matching titles in multiple windows can require clarification. When you ask to open an app, Voice Bubble can launch a machine-registered application in Program Files without arguments. Opening an app or switching tabs can bring its window forward. Say “in the background” to leave focus alone.
+
+You can keep speaking, ask for status or cancel work. Desktop jobs run one at a time. Enable hands-free access and routine actions to skip prompts. Freefall can fill a named empty field. It cannot submit messages, run shell commands or click arbitrary screen coordinates. Cancellation cannot undo an action already applied.
 
 ## Local diagnostics
 
@@ -162,7 +164,7 @@ if (window.bubble) {
 
 ```sh
 npm ci
-npm test       # node --test
+npm test       # Freefall permits one active worker per desktop
 npm start      # run from source
 npx electron-builder --dir   # local unpacked smoke build
 ```
