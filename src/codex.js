@@ -160,7 +160,7 @@ function codexAnswer(offer, signal, tools = {}, launch = spawn, executable = cod
           required:['mode','task'],additionalProperties:false};
         if (requiresTargetApp) {
           inputSchema.properties.goal={type:'string',enum:goals,description:'Final state, not an intermediate action. Required for act and update.'};
-          inputSchema.properties.subject={type:'string',maxLength:180,description:'Short identifying title from the request, without instructions. For untitled playback use current.'};
+          inputSchema.properties.subject={type:'string',maxLength:180,description:'Use current when the caller names a service but no media title. Put the service in app. Otherwise use only the requested media or tab title.'};
           inputSchema.properties.id={type:'string',description:'Task ID for context, cancel or update.'};
           inputSchema.properties.app={type:'string',minLength:1,maxLength:120};
           inputSchema.if={properties:{mode:{const:'act'}},required:['mode']};

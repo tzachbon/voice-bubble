@@ -6,6 +6,52 @@ const {codexTools}=require('../src/codex-tools');
 const {localAgent}=require('../src/device');
 const windows={skip:process.platform!=='win32'};
 
+test('pause resolves a unique playing tab without guessing, replaying or touching other sites',async()=>{
+  const {playback}=require('../src/playback');
+  async function run(states,{goal='pause',subject='current',change,expected,app='Plex'}={}) {
+    const controller=new AbortController(),writes=[],visits=[];
+    const pages=states.map((state,i)=>({url:'https://app.plex.tv/watch/'+i,title:'Plex',targetId:'id'+i,tabId:'t'+i,type:'page'}));
+    const tabs=pages.map((page,i)=>{
+      const player={currentSrc:'blob:'+i,paused:states[i]!=='playing',ended:false,currentTime:12,readyState:4,
+        pause(){writes.push(i);this.paused=true;},play(){writes.push(i);}};
+      const metadata={title:'Episode '+i};
+      return {player,metadata,ctx:{location:{href:page.url},navigator:{mediaSession:{metadata}},
+        document:{title:page.title,querySelectorAll:()=>states[i]==='empty'?[]:[player]},setTimeout:fn=>setImmediate(fn)}};
+    });
+    pages.push({url:'https://elsewhere.test/',title:'Other site',targetId:'outside',tabId:'t99',type:'page'});
+    let n;
+    const reader={list:async()=>pages,close(){},
+      bind:async id=>{
+        n=pages.findIndex(p=>p.tabId===id);
+        assert.ok(n>=0&&n<tabs.length);
+        if(visits.includes(n))change?.(tabs[n]);
+        visits.push(n);
+        return pages[n];
+      },
+      evaluate:async script=>{
+        if(states[n]==='fail')throw Error('Tool unavailable');
+        if(states[n]==='abort')controller.abort();
+        return runInNewContext(script,tabs[n].ctx);
+      }};
+    const result=playback(reader,{app,goal,subject},async()=>{},()=>{},controller.signal);
+    if(expected)await assert.rejects(result,expected);
+    else assert.equal((await result).outcome,'pause verified');
+    assert.deepEqual(writes,expected?[]:[states.indexOf('playing')]);
+    return visits;
+  }
+  await run(['paused','playing','empty']);
+  await run(['playing','paused'],{subject:'Episode 0'});
+  await run(['playing','playing'],{expected:/Ambiguous/});
+  await run(['paused','empty'],{expected:/No player/});
+  await run(['playing','fail'],{expected:/Tool unavailable/});
+  await run(['playing','abort'],{expected:/abort/i});
+  await run(['playing','paused'],{change:t=>t.player.currentSrc='blob:new',expected:/changed/i});
+  await run(['playing','paused'],{change:t=>t.metadata.title='New episode',expected:/changed/i});
+  assert.deepEqual(await run(Array(20).fill('paused'),{expected:/Ambiguous/}),[]);
+  for(const goal of ['play','resume'])assert.deepEqual(await run(['playing','paused'],{goal,expected:/Ambiguous/}),[]);
+  assert.deepEqual(await run(['playing','paused'],{app:'Chrome',expected:/No player/}),[]);
+});
+
 function fixture(opts={}) {
   const settings={voice:'codex',computer:true,freefallProvider:'9router',handsFree:true,routineActions:true,allowDuringGames:true};
   const actions=[];
