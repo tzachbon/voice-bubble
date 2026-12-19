@@ -18,6 +18,7 @@ function inspectionGoal(task, app) {
   const open = /^open (?:or locate )?(?:(?:the|my) )?(.+?)(?: app)?(?: if needed)?(?:, | and | then )(?:then )?(.+)$/i.exec(goal);
   if (open && !appMatches(open[1],app)) return false;
   if (asksForT3(task) && !appMatches(app,'T3')) return false;
+  if (/^(?:list|which|what|show me (?:which|what))\b.*\btabs\b/i.test(goal)) return true;
   if (/^(?:check (?:whether|if)|tell me if|is|are)\b.*\btabs?\b.*\bopen\b/i.test(goal)) return true;
   return /^(?:take a look|look at|look inside|inspect|read|summari[sz]e|describe|tell me what)\b/i.test(open?.[2] || goal);
 }

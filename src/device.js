@@ -6,6 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { validRequest, endpoint, runAgent, checkGames, complete, desktop } = require('./agent');
 const { freefallEnabled } = require('./logic');
 const { createFreefallExecution, validApp, appMatches } = require('./freefall-execution');
+const { inventory, followUp, siteTab } = require('./site-tab');
 
 function provider(settings, values, storage) {
   const apiBase = values.apiBase ? endpoint(values.apiBase) : '';
@@ -58,15 +59,15 @@ const failures = new Map([
   ['Desktop unavailable', ['helper failed', 'The desktop helper couldn’t complete that step. Check the app and accessibility permissions.']],
 ]);
 
-function deviceSession({ settings, current, approve, execute, reports, onProgress }) {
+function deviceSession({ settings, current, approve, execute, reports, onProgress, reset }) {
   const token = randomUUID();
   const seen = new Set();
   const close = new AbortController();
   let busy = false, active;
   return {
     token,
-    end: () => close.abort(),
-    cancel: () => active?.abort(),
+    end() { close.abort(); reset?.(); },
+    cancel() { active?.abort(); reset?.(); },
     async request(id, req) {
       const freefall = freefallEnabled(settings, process.platform) && req?.mode === 'act' && req.delegated === true;
       if (id !== token || !settings.computer || !current() || close.signal.aborted || busy ||
@@ -124,7 +125,7 @@ async function findAppWindow(signal, name) {
       (t3 ? "Get-Process -Name 'T3*' | Where-Object { $_.ProcessName -match '^T3([ -]?Code)?( \\(Nightly\\))?$' }"
           : "Get-Process | Where-Object { $_.ProcessName -eq $env:VB_TARGET_APP }") +
       " | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { '{0}:{1}:{2}' -f $_.MainWindowHandle.ToInt64(),$_.Id,$_.StartTime.Ticks }"];
-  const env = {...process.env, VB_TARGET_APP:name.replace(/\.exe$/i,'')};
+  const env = {...process.env, VB_TARGET_APP:appMatches(name,'Chrome')?'chrome':name.replace(/\.exe$/i,'')};
   const result = await run(exe,args,{windowsHide:true,signal,timeout:3000,env}).catch(()=>null);
   const id = result?.stdout.trim();
   return (mac ? /^[1-9]\d*$/ : /^[1-9]\d*:\d+:\d+$/).test(id) ? id : null;
@@ -143,6 +144,13 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
   let display, targetApp;
   let approvedDraft;
   let approvedFreefall;
+  let browser;
+  const readSite=siteReader ?? (command ? undefined : require('./site-tab').siteReader);
+  function resetBrowser() {
+    clearTimeout(browser?.timer);
+    browser?.reader.close();
+    browser=undefined;
+  }
   const routine = settings.voice==='codex' && settings.handsFree===true && settings.routineActions===true;
   const useFreefall = req => freefallEnabled(settings, process.platform) && req.delegated === true &&
     (req.mode === 'act' || (req.mode === 'view' && req.brief === true));
@@ -180,7 +188,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
     return source.thumbnail.toJPEG(83);
   }
   return deviceSession({
-    settings, current, reports, onProgress,
+    settings, current, reports, onProgress, reset:resetBrowser,
     approve: async (req, signal) => {
       if (req.mode !== 'capture') await guard(signal);
       if (signal.aborted || !current()) return false;
@@ -208,7 +216,14 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         }
         signal.throwIfAborted();
         if (!available || !current() || !sameFreefallConfiguration(configuration)) throw Error('Freefall unavailable');
-        approvedFreefall = { id: req.id, provider: settings.freefallProvider, configuration, dependencies };
+        const listTabs=view && readSite && /\btabs\b/i.test(req.task) &&
+          (targetApp ? appMatches(targetApp,'Chrome') : /\bchrome\b/i.test(req.task));
+        const previous=!view && browser && sameFreefallConfiguration(browser.configuration)
+          ? followUp(browser.entries,req.app,req.task) : undefined;
+        if (!previous) resetBrowser();
+        approvedFreefall = { id: req.id, provider: settings.freefallProvider, configuration, dependencies, listTabs, previous };
+        if (listTabs) return confirm('List Chrome tabs?', 'Share the number of authorized tabs and site names with Codex Voice. Page titles and addresses stay on this PC.', 'List once', signal, true);
+        if (previous && !routine) return confirm('Switch Chrome tabs?', 'Select the existing '+previous.label+' tab in Chrome.', 'Switch once', signal);
         if (view) {
           const route = settings.freefallProvider === '9router' ? settings.apiBase : settings.freefallProvider;
           return confirm('Check progress with Freefall?', req.task + '\n\nShare one screenshot of ' + (targetApp || 'the current display') + ' with ' + route +
@@ -266,6 +281,21 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         if (!approved || approved.id !== req.id || approved.provider !== settings.freefallProvider) throw Error('Freefall unavailable');
         const dependencies = approved.dependencies;
         const stillAllowed = () => current() && sameFreefallConfiguration(approved.configuration);
+        if (approved.listTabs) {
+          progress('reading tabs');
+          const reader=readSite(req.task,signal);
+          try {
+            const pages=await reader?.list(signal);
+            signal.throwIfAborted();
+            if (!pages || !stillAllowed()) throw Error('No tabs');
+            const {entries,reply}=inventory(pages);
+            browser={reader,entries,configuration:approved.configuration,timer:setTimeout(resetBrowser,90000)};
+            browser.timer.unref();
+            return {outcome:'task complete',reply};
+          } finally {
+            if (!browser) reader?.close();
+          }
+        }
         const ask = async messages => {
           signal.throwIfAborted();
           if (!stillAllowed()) throw Error('Freefall unavailable');
@@ -294,15 +324,33 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         }
         const control = command || desktop(binary, signal, activeSignal => activeSignal.throwIfAborted());
         const tabReader=tabs || (!command && require('./windows-tabs')(signal));
-        const readSite=siteReader ?? (command ? undefined : require('./site-tab').siteReader);
-        const site = /^(?:google )?chrome(?:\.exe)?$/i.test(req.app) && /\btabs?\b/i.test(req.task)
-          ? readSite?.(req.task,signal) : undefined;
+        let {task,app:target}=req;
+        let site;
+        if (approved.previous) {
+          const previous=approved.previous;
+          const reader=browser?.reader;
+          if (!reader) throw Error('Window changed');
+          clearTimeout(browser.timer);
+          browser=undefined;
+          target='Chrome';
+          task='Select the existing '+previous.label+' tab';
+          site=async()=>{
+            const pages=await reader.list(signal);
+            const match=pages && siteTab(pages,task);
+            if (!match || match.targetId!==previous.targetId || match.host!==previous.host || match.title!==previous.title)
+              throw Error('Window changed');
+            return match;
+          };
+          site.close=reader.close;
+        } else if (appMatches(target,'Chrome') && /\btabs?\b/i.test(task)) {
+          site=readSite?.(task,signal);
+        }
         progress('finding window');
         const execution = createFreefallExecution({
           tabs: tabReader,
           site,
-          app: req.app,
-          task: req.task,
+          app: target,
+          task,
           signal,
           command: control,
           checkAccess: guard,
@@ -310,7 +358,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         });
         const completed = await dependencies.runFreefall({
           id: req.id,
-          task: req.task,
+          task,
           signal, ask,
           observe: async () => {
             progress('reading controls');

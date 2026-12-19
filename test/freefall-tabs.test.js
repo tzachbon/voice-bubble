@@ -55,17 +55,17 @@ test('a named tab beyond 500 controls uses the bundled worker without a full tre
 test('a site can be identified with a completely unrelated page title outside the planner limit',async()=>{
   const title='Movie night • 2026';
   const page={url:'https://app.plex.tv/view?private=never-send',title,targetId:'abc',type:'page'};
-  const names=[...Array.from({length:60},(_,i)=>'Document '+i),title];
+  const names=[...Array.from({length:60},(_,i)=>'Document '+i),title+' - Part of group To watch'];
   const f=fixture(names);
   const tab=siteTab([page],request);
   assert.deepEqual(tab,{targetId:'abc',title,host:'app.plex.tv'});
   const execution=createFreefallExecution({app:'Chrome',task:request,command:f.command,tabs:f.tabs,site:async()=>tab});
   const {controls,press}=await execution.observe();
-  assert.equal(controls.find(c=>c.id===press).name,title);
+  assert.equal(controls.find(c=>c.id===press).name,names.at(-1));
   assert.doesNotMatch(JSON.stringify(controls),/plex\.tv|never-send/);
   assert.ok((await execution.execute({action:'click',id:press})).done);
   assert.deepEqual(f.actions,['select','focus']);
-  assert.equal(f.window.title,title);
+  assert.equal(f.window.title,names.at(-1));
   assert.equal(siteTab([{...page,url:'https://plex.example.org/path'}],request),null);
   assert.equal(siteTab([{...page,url:'https://example.org/?site=plex.tv'}],request),null);
   assert.equal(siteTab([{...page,url:'https://www.amazon.co.uk/'}],'Open the Amazon tab').title,title);
@@ -142,4 +142,89 @@ test('a cancelled tab lookup never selects or focuses anything',async()=>{
     tabs:async(...args)=>{controller.abort();return f.tabs(...args);}});
   await assert.rejects(execution.observe(),{name:'AbortError'});
   assert.deepEqual(f.actions,[]);
+});
+
+function browserFixture() {
+  const {codexTools}=require('../src/codex-tools');
+  const settings={voice:'codex',computer:true,freefallProvider:'9router',handsFree:true,routineActions:true,allowDuringGames:true};
+  const f=fixture(['Mail','Movie night']);
+  const pages=[
+    {targetId:'abc',type:'page',title:'Movie night',url:'https://app.plex.tv/view?private=secret'},
+    {targetId:'def',type:'page',title:'Mail',url:'https://mail.google.com/inbox'},
+  ];
+  const calls=[];
+  const session=localAgent({app:{isPackaged:false},screen:{getDisplayMatching:()=>({})}},{getBounds:()=>({})},settings,()=>true,{
+    appWindow:async()=>{calls.push('capture');return null;},
+    command:f.command,tabs:f.tabs,
+    siteReader:task=>{
+      const reader=async()=>siteTab(pages,task);
+      reader.list=async()=>{calls.push('list');return [...pages];};
+      reader.close=()=>calls.push('close');
+      return reader;
+    },
+    freefall:{canRunFreefall:async()=>true,runFreefall,askFreefall:async()=>{calls.push('model');return 'done "blocked"';}}
+  });
+  const tools=codexTools(session,settings,()=>true,()=>{});
+  async function run(mode,task,app) {
+    const spoken=new Promise(resolve=>tools.setAppendText(resolve));
+    const ack=await tools.run(mode,task,app);
+    assert.ok(ack.ok);
+    const reply=await spoken;
+    return {reply,...JSON.parse((await tools.run('context','')).text).last};
+  }
+  return {session,run,calls,pages,f};
+}
+
+test('Chrome inventory and a short site follow-up work without a capturable Chrome window',
+  {skip:process.platform!=='win32'},async t=>{
+    const {session,run,calls,f}=browserFixture();
+    t.after(()=>session.end());
+    const view=await run('view','Can you look at my Chrome, and tell me what tabs you see immediately','Google Chrome');
+    const act=await run('act','Can you open Plex','Plex');
+    assert.deepEqual([view.outcome,act.outcome],['task complete','control verified']);
+    assert.match(view.reply,/plex/i);
+    assert.match(view.reply,/google/i);
+    assert.doesNotMatch(view.reply,/secret|https:|movie night|\/inbox|abc|def/i);
+    assert.deepEqual(calls,['list','list','list','list','close']);
+    assert.deepEqual(f.actions,['select','focus']);
+    assert.equal(f.window.title,'Movie night');
+  });
+
+test('tab inventory covers the full authorized list and refuses ambiguous or replaced follow-ups',
+  {skip:process.platform!=='win32'},async t=>{
+    for (const kind of ['duplicate','replaced','missing','cancel','empty']) {
+      const {session,run,calls,f,pages}=browserFixture();
+      t.after(()=>session.end());
+      if(kind==='duplicate')pages.push({...pages[0],url:'https://plex.example/',targetId:'other'});
+      if(kind==='empty')pages.splice(0);
+      else pages.unshift(...Array.from({length:58},(_,i)=>({...pages[1],targetId:String(i)})));
+      const answer=await run('act','List open tabs in Chrome','Chrome');
+      if(kind==='empty'){
+        assert.equal(answer.outcome,'tab unavailable');
+        assert.deepEqual(calls,['list','close']);
+        continue;
+      }
+      assert.match(answer.reply,kind==='duplicate'?/61 authorized/:/60 authorized/);
+      assert.doesNotMatch(answer.reply,/private|secret|Movie night|https:/);
+      if(kind==='cancel'){
+        session.cancel();
+        assert.deepEqual(calls,['list','close']);
+        continue;
+      }
+      if(kind==='missing')pages.splice(58,1);
+      if(kind==='replaced')pages[58].targetId='different';
+      const action=await run('act','Open Plex in Chrome','Google Chrome');
+      assert.equal(action.outcome,kind==='duplicate'?'ambiguous tab':'window changed');
+      assert.deepEqual(f.actions,[]);
+    }
+  });
+
+test('a grouped tab cannot mask another matching title or match arbitrary suffixes',async()=>{
+  for (const names of [['Private','Movie night - other page'],['Movie night','Movie night - Part of group TV']]) {
+    const f=fixture(names);
+    const execution=createFreefallExecution({app:'Google Chrome',task:request,command:f.command,tabs:f.tabs,
+      site:async()=>({title:'Movie night',host:'app.plex.tv',targetId:'one'})});
+    await assert.rejects(execution.observe(),names[0]==='Private'?/Tab not exposed/:/Ambiguous tab/);
+    assert.deepEqual(f.actions,[]);
+  }
 });

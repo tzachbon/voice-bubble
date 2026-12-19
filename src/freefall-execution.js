@@ -20,7 +20,8 @@ function validApp(value) {
 }
 
 function appMatches(actual, requested) {
-  return appName(actual) === appName(requested) || (t3App.test(appName(actual)) && t3App.test(appName(requested)));
+  const canonical=name=>appName(name).replace(/^google chrome$/,'chrome');
+  return canonical(actual) === canonical(requested) || (t3App.test(appName(actual)) && t3App.test(appName(requested)));
 }
 
 // Match the OS product name or executable, never a window title or a path
@@ -224,7 +225,7 @@ function createFreefallExecution({ app, task, signal, command, tabs, site, resol
       if (!Array.isArray(rows) || !rows.length) throw Error('No tabs');
       inventory=rows.map(({name,key,window,selected})=>({name,key,window,selected,role:'tab',group:'Tabs',actions:['Select']}));
       if (match) {
-        const bound=inventory.filter(t=>t.name===match.title);
+        const bound=inventory.filter(t=>t.name===match.title || t.name.startsWith(match.title+' - Part of group '));
         if (!bound.length) throw Error('Tab not exposed');
         if (bound.length!==1 || !navigation(bound[0],false)) throw Error('Ambiguous tab');
         page=match;

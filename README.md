@@ -98,6 +98,8 @@ Try “Go to Chrome and open the Plex tab” or “Switch to the Design chat in 
 
 For an existing tab, Voice Bubble checks the tab strip separately from page content. A unique named tab can be selected without another model call. If you already use agent-browser with Panerelay on Windows, Voice Bubble can also match a Chrome site name locally against authorized tab hostnames, even when the title has changed. This lookup does not send browsing URLs to the planner or enable browser access. Other requests still use your selected model.
 
+Ask “What tabs are open in Chrome?” to share a count and a short list of site names from authorized tabs with Codex Voice. The browser lookup keeps full addresses and page titles local. For up to 90 seconds in that call, you can follow up with “Open Plex” to switch to a matching tab. Voice Bubble rechecks the tab before switching. If several tabs match, specify a unique title.
+
 You can keep speaking, ask for status or cancel work. Desktop jobs run one at a time. Enable hands-free access and routine actions to skip prompts. Freefall can fill a named empty field. It cannot submit messages, run shell commands or click arbitrary screen coordinates. Cancellation cannot undo an action already applied.
 
 ## Local diagnostics

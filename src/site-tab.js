@@ -7,9 +7,8 @@ const path=require('node:path');
 const {getDomainWithoutSuffix}=require('tldts');
 const run=promisify(execFile);
 
-function siteTab(pages,task) {
-  const words=' '+task.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ';
-  const matches=[];
+function sites(pages) {
+  const result=[];
   for (const page of pages) {
     if (page.type!=='page'||!page.targetId||!page.title) continue;
     let url;
@@ -18,11 +17,38 @@ function siteTab(pages,task) {
     const host=url.hostname;
     const label=getDomainWithoutSuffix(host,{allowPrivateDomains:true});
     if (!label || label.length<3 || !/^[a-z][a-z0-9]*$/.test(label)) continue;
-    if (words.includes(' '+label+' tab ') || words.includes(' tab '+label+' '))
-      matches.push({targetId:page.targetId,title:page.title,host});
+    result.push({targetId:page.targetId,title:page.title,host,label});
   }
+  return result;
+}
+
+function siteTab(pages,task) {
+  const words=' '+task.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ';
+  const matches=sites(pages).filter(({label})=>words.includes(' '+label+' tab ') || words.includes(' tab '+label+' '));
   if (!matches.length) return null;
   if (matches.length!==1 || pages.filter(p=>p.title===matches[0].title).length!==1) throw Error('Ambiguous tab');
+  const {targetId,title,host}=matches[0];
+  return {targetId,title,host};
+}
+
+// Keep page identity local to one call. Only site labels and counts are spoken.
+function inventory(pages) {
+  const entries=sites(pages);
+  const counts=new Map();
+  for (const {label} of entries) counts.set(label,(counts.get(label)||0)+1);
+  if (!counts.size) throw Error('No tabs');
+  const names=[...counts].map(([label,n])=>n===1?label:label+' ('+n+')');
+  const count=pages.filter(p=>p.type==='page').length;
+  return {entries,reply:count+' authorized Chrome tabs. Sites include '+names.join(', ').slice(0,385)+'.'};
+}
+
+function followUp(entries,app,task) {
+  const match=/^(?:(?:can you|please|could you|would you)[ ,]+)*(?:open|show|activate|switch to|go to|bring up) (?:the )?(?:existing )?([a-z0-9]+)(?: tab)?(?: in (?:google )?chrome)?[.?! ]*$/i.exec(task);
+  if (!match) return;
+  const label=match[1].toLowerCase();
+  if (!/^(?:google )?chrome(?:\.exe)?$/i.test(app) && app.toLowerCase()!==label) return;
+  const matches=entries.filter(e=>e.label===label);
+  if (matches.length>1) throw Error('Ambiguous tab');
   return matches[0];
 }
 
@@ -35,16 +61,21 @@ function siteReader(task,signal) {
   } catch { return; }
   const args=['--session','voice-bubble-'+randomUUID(),'--provider','panerelay'];
   let pending;
-  async function read() {
+  async function list(activeSignal=signal) {
     let pages;
     try {
       pending=run(exe,[...args,'--pin-tab','tab','list','--json'],
-        {signal,windowsHide:true,timeout:2400,maxBuffer:2000000});
+        {signal:activeSignal,windowsHide:true,timeout:2400,maxBuffer:2000000});
       const {stdout}=await pending;
       pages=JSON.parse(stdout).data.tabs;
     } catch { return null; }
-    return Array.isArray(pages)?siteTab(pages,task):null;
+    return Array.isArray(pages)?pages:null;
   }
+  async function read() {
+    const pages=await list();
+    return pages && siteTab(pages,task);
+  }
+  read.list=list;
   read.close=async()=>{
     if (!pending) return;
     await pending.catch(()=>{});
@@ -52,4 +83,4 @@ function siteReader(task,signal) {
   };
   return read;
 }
-module.exports={siteTab,siteReader};
+module.exports={siteTab,siteReader,inventory,followUp};
