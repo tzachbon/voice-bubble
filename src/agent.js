@@ -38,11 +38,12 @@ async function checkGames(signal) {
 }
 
 function desktop(binary, signal, checkAccess = checkGames) {
-  return async (args, input) => {
+  return async (args, input, beforeDispatch) => {
     await checkAccess(signal);
+    if (beforeDispatch) await beforeDispatch();
     signal.throwIfAborted();
     const raw = await new Promise((resolve, reject) => {
-      const deadline = ['restore','focus-window','screenshot'].includes(args[0]) ? [] :
+      const deadline = ['restore','minimize','focus-window','screenshot'].includes(args[0]) ? [] :
         [args[0] === 'launch' ? '--timeout' : '--timeout-ms', '15000'];
       const proc = execFile(binary, [...args, ...deadline],
         { signal, timeout: 18000, maxBuffer: args[0] === 'screenshot' ? 24*1024*1024 : 2000000, windowsHide: true },

@@ -59,10 +59,11 @@ function nativeReader(platform) {
           }
         });
       }
-      child.stdin.write((command === 'warm' ? 'warm' : command ? Buffer.from(JSON.stringify(command)).toString('base64') : 'read') + '\n');
+      child.stdin.write((typeof command === 'string' ? command : command ? Buffer.from(JSON.stringify(command)).toString('base64') : 'read') + '\n');
     });
   }
   return {
+    stamp() { return exchange('clock'); },
     warm() { warming = exchange('warm').finally(() => { warming = null; }); },
     async read() {
       if (warming) await warming;

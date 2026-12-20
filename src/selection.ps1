@@ -83,6 +83,14 @@ using System.Text;
 public static class VoiceEdit {
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
+    [StructLayout(LayoutKind.Sequential)]
+    struct LastInput { public uint size, time; }
+    [DllImport("user32.dll")]
+    static extern bool GetLastInputInfo(ref LastInput sample);
+    public static long InputTime() {
+        LastInput sample = new LastInput { size = 8 };
+        return GetLastInputInfo(ref sample) ? (long)sample.time : -1;
+    }
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     static extern int GetClassName(IntPtr h, StringBuilder name, int length);
     [DllImport("user32.dll")]
@@ -152,6 +160,11 @@ function Set-VoiceSelection($edit) {
 }
 while ($null -ne ($command = [Console]::ReadLine())) {
     try {
+        if ($command -eq 'clock') {
+            Initialize-VoiceEdit
+            [Console]::WriteLine((@{ input = [VoiceEdit]::InputTime(); foreground = [VoiceEdit]::GetForegroundWindow().ToInt64() } | ConvertTo-Json -Compress))
+            continue
+        }
         if ($command -eq 'warm') {
             Initialize-VoiceEdit
             [Console]::WriteLine('true')

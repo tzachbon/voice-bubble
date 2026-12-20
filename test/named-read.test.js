@@ -17,6 +17,7 @@ async function inspect({app='T3 Code (Nightly)',mode='brief',goal,first=[other,t
     nativeImage:{createFromBuffer:png=>({isEmpty:()=>!png.length,getSize:()=>({width:640,height:360}),toJPEG:()=>Buffer.from('target pixels')})},
     desktopCapturer:{getSources:async()=>{calls.push('unscoped capture');return [];}}},
     {getBounds:()=>({})},settings,()=>true,{
+    inputClock:()=>({stamp:async()=>null,stop(){}}),
     command:async args=>{
       calls.push(args.join(' '));
       if(args[0]==='list-windows')return lookups++?second:first;
@@ -54,6 +55,64 @@ test('named conversation uses one bound window and delivers findings through voi
   }
 });
 
+async function minimizedRead({takeover,changed,failed,abort,screenOnly,implicit,focusLost,uncertain,noClock,workerFails,foreignFocus,reused,request=task}={}){
+  const actions=[],settings={voice:'codex',computer:true,freefallProvider:'9router',handsFree:true,routineActions:!screenOnly,allowDuringGames:true};
+  const row={...t3,minimized:true,is_focused:false};
+  let input=12, verified=false;
+  const agent=localAgent({app:{isPackaged:false},screen:{getDisplayMatching:()=>({id:1})},
+    nativeImage:{createFromBuffer:()=>({isEmpty:()=>false,getSize:()=>({width:640,height:360}),toJPEG:()=>Buffer.from('image')})}},
+    {getBounds:()=>({})},settings,()=>true,{
+      inputClock:()=>({stamp:async()=>noClock?null:({input,foreground:row.is_focused?42:foreignFocus&&!row.minimized?77:99}),stop(){}}),
+      command:async (args,_,beforeDispatch)=>{
+        await beforeDispatch?.();
+        if(args[0]==='list-windows'){
+          if(reused && verified)row.process_instance='new owner';
+          if(actions.includes('screenshot --window-id w-42'))verified=true;
+          return [{...row},other];
+        }
+        actions.push(args.join(' '));
+        if(args[0]==='restore'){row.minimized=false;row.is_focused=!foreignFocus;if(uncertain)throw Error('Unverified');return {};}
+        if(args[0]==='minimize'){row.minimized=true;return {};}
+        if(args[0]==='screenshot'){
+          if(takeover)input++;
+          if(focusLost)row.is_focused=false;
+          if(changed)row.process_instance='replacement';
+          if(abort)agent.cancel();
+          if(failed)throw Error('No display');
+          return {format:'png',data:'UE5H'};
+        }
+        throw Error('unexpected');
+      },
+      freefall:{canRunFreefall:()=>true,runFreefall:async({ask})=>{
+          if(workerFails)throw Error('Freefall unavailable');
+          return {findings:await ask([{role:'user'}])};
+        },
+        askFreefall:async()=>{actions.push('provider');return answer;}},
+    });
+  const result=await agent.request(agent.token,{id:'b'.repeat(32),mode:'view',delegated:true,brief:true,detailed:true,
+    task:implicit?'Give a status update':request,app:implicit?'Current window':'T3 Code (Nightly)'});
+  // A failed worker leaves the voice session open. No detached capture may change focus.
+  if(workerFails)await new Promise(resolve=>setImmediate(resolve));
+  agent.end();
+  return {actions,result};
+}
+const restore='restore --headed --window-id w-42',shot='screenshot --window-id w-42',hide='minimize --headed --window-id w-42';
+test('named minimized app is restored only for capture and minimized before inference',win,async()=>{
+  const {actions,result}=await minimizedRead({});
+  assert.deepEqual(actions,[restore,shot,hide,'provider']);
+  assert.equal(result.outcome,'task complete');
+});
+test('takeover preserves the window and replacement prevents capture delivery',win,async()=>{
+  assert.deepEqual((await minimizedRead({takeover:true})).actions,[restore,shot,'provider']);
+  assert.deepEqual((await minimizedRead({changed:true})).actions,[restore,shot]);
+});
+test('cancellation and failed capture clean up without retrying or sending',win,async()=>{
+  for(const opts of [{failed:true},{abort:true}])assert.deepEqual((await minimizedRead(opts)).actions,[restore,shot,hide]);
+});
+test('screen access alone and unnamed reads never change window state',win,async()=>{
+  for(const opts of [{screenOnly:true},{implicit:true}])assert.deepEqual((await minimizedRead(opts)).actions,[]);
+});
+
 test('uncertain app identity never falls through to a display or another app',win,async()=>{
   for(const options of [{first:[other]},{first:[t3,{...t3,id:'w-43'}]},{first:[{...t3,process_instance:undefined}]},
     {first:[{...t3,minimized:true}]},{second:[{...t3,pid:77}]},{second:[{...t3,process_instance:'instance-B'}]},
@@ -71,4 +130,17 @@ test('a repeated question or unreadable conversation never becomes a summary',wi
     assert.equal(result.outcome,'unverified');
     assert.equal(result.detail.text,undefined);
   }
+});
+
+test('temporary restore needs explicit scope, an input clock and a functioning worker',win,async()=>{
+  for(const opts of [{noClock:true},{workerFails:true},{request:'Summarize the conversation'},
+      {request:'Look at T3 without restoring it'},{request:'Read T3 without bringing it forward'}]){
+    const {actions}=await minimizedRead(opts);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(actions,[]);
+  }
+  assert.deepEqual((await minimizedRead({focusLost:true})).actions,[restore,shot,'provider']);
+  assert.deepEqual((await minimizedRead({reused:true})).actions,[restore,shot,'provider']);
+  assert.deepEqual((await minimizedRead({foreignFocus:true})).actions,[restore]);
+  assert.deepEqual((await minimizedRead({uncertain:true})).actions,[restore,hide]);
 });

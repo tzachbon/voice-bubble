@@ -306,6 +306,7 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
     if (settings.voice==='codex') screenContext=require('./screen-context').createScreenContext(
       require('electron'),bubble,runtimeSettings,()=>authorized() && !!device?.codex && !device.muted);
     const lane=()=>localAgent(require('electron'),bubble,runtimeSettings,authorized,{
+      withRestore:(signal,capture)=>runtime.withRestore(signal,capture),
       plan:chatAccount,reports,drafts,browserContext,screenContext,onProgress:(_,id,phase)=>runtime.progress(id,phase),
     });
     const runtime=require('./orchestrator').orchestrator({worker:lane(),read:lane(),current:authorized,

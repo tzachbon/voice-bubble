@@ -92,10 +92,28 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
     const spokenApp=job.goal==='app' && /^[\p{L}\p{N}][\p{L}\p{N} .'’-]{0,62}$/u.test(job.app) ? job.app : undefined;
     emit({...last,brief:job.brief,findings,goal:job.goal,spokenApp,draftId:job.draftId,early:job.early});
   }
+  // Only a minimized read needs the writer's lane. Release it before inference.
+  let restoring=false, writerDone;
+  async function withRestore(signal, capture) {
+    if (restoring || closed) throw Error('Desktop unavailable');
+    restoring=true;
+    try {
+      if (active.has(worker) && worker!==read) {
+        writerDone=Promise.withResolvers();
+        const wake=writerDone.resolve;
+        signal.addEventListener('abort',wake,{once:true});
+        try { await writerDone.promise; }
+        finally { signal.removeEventListener('abort',wake); writerDone=null; }
+      }
+      signal.throwIfAborted();
+      if (closed || !current()) throw Error('Session ended');
+      return await capture();
+    } finally { restoring=false; pump(); }
+  }
   function pump() {
     if (closed || !current()) return;
     for (const lane of new Set([worker,read].filter(Boolean))) {
-      if (active.has(lane)) continue;
+      if (active.has(lane) || (lane===worker && restoring)) continue;
       const index=waiting.findIndex(job=>job.lane===lane && (!job.after || finished.has(job.after)));
       if (index<0) continue;
       const job=waiting.splice(index,1)[0];
@@ -143,6 +161,7 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
         finally {
           clearTimeout(timer);
           active.delete(lane);
+          if (lane===worker) writerDone?.resolve();
           finish(job,job.stopped && !job.started?'cancelled':outcome,findings);
           pump();
         }
@@ -240,7 +259,7 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
     const item=finished.get(id);
     if (item) item.delivery='failed';
   }
-  return {submit,status,cancel,update,close,deliveryFailed,connectVoice,progress,
+  return {submit,status,cancel,update,close,deliveryFailed,connectVoice,progress,withRestore,
     suspendSensitive(){
       for (const job of [...waiting,...active.values()]) {
         if (job.brief || job.draftId || job.early) cancel(job.id);

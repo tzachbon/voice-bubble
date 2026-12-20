@@ -67,3 +67,27 @@ test('replace queued work, stop uncertain active work, and detach narration inde
   assert.equal(queue.status(b.id).last.status,'complete');
   assert.ok(!events.some(e=>e.outcome));
 });
+
+test('minimized capture waits for the writer and releases it before inference',async()=>{
+  const writer=Promise.withResolvers(), capture=Promise.withResolvers(), order=[];
+  const worker={request:async(_,job)=>{order.push(job.task); await writer.promise;},cancel(){}};
+  const queue=orchestrator({worker,read:{}});
+  queue.submit({...goal,task:'first'});
+  await turn();
+  const read=queue.withRestore(new AbortController().signal,async()=>{
+    order.push('capture');
+    await capture.promise;
+    order.push('cleanup');
+  });
+  queue.submit({...goal,task:'second'});
+  await turn();
+  assert.deepEqual(order,['first']);
+  writer.resolve();
+  await turn();
+  assert.deepEqual(order,['first','capture']);
+  capture.resolve();
+  await read;
+  await turn();
+  assert.deepEqual(order,['first','capture','cleanup','second']);
+  queue.close();
+});

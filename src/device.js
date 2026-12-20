@@ -139,7 +139,19 @@ function asksForT3(task) {
   return /\b(?:open|locate|at|in|on|see|read|check|describe|summari[sz]e|show me|look into|inspect|view|what['’]s happening with)\s+(?:(?:the|my|this|um|uh|at)\W+){0,6}t[ -]?(?:3|three)\b|^\s*t[ -]?(?:3|three)\b/i.test(task);
 }
 
-function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, appWindow, command, tabs, siteReader, browserContext={}, freefall: freefallOverrides, screenContext } = {}) {
+function namesWindow(task,target) {
+  const {spokenApp}=require('./voice-turn');
+  const words=task.match(/[\p{L}\p{N}]+/gu) || [];
+  return words.some((_,i)=>{
+    for(let n=1;n<=8 && i+n<=words.length;n++) {
+      if(appMatches(target,spokenApp(words.slice(i,i+n).join(' '))))return true;
+    }
+    return false;
+  });
+}
+
+function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, appWindow, command, tabs, siteReader, browserContext={}, freefall: freefallOverrides, screenContext,
+  inputClock=()=>require('./selection').nativeReader('win32'), withRestore=(_,capture)=>capture() } = {}) {
   const { app, safeStorage, dialog, desktopCapturer, screen } = electron;
   const guard = settings.allowDuringGames === true ? signal => signal.throwIfAborted() : checkAccess;
   const binary = app.isPackaged
@@ -174,26 +186,72 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
     });
     return choice.response === 1 && !signal.aborted && current();
   };
-  async function captureNamedWindow(signal,name) {
+  async function captureNamedWindow(signal,name,restoreAllowed) {
     const control=command || desktop(binary,signal,guard);
-    async function resolve() {
-      signal.throwIfAborted();
-      if(!current())throw Error('Session ended');
-      const windows=await control(['list-windows']);
-      const matches=windows.filter(w=>safeWindow(w,name));
+    async function resolve(run=control) {
+      const matches=(await run(['list-windows'])).filter(w=>safeWindow(w,name));
       if(matches.length>1)throw Error('Ambiguous target');
       const win=matches[0];
-      if(!win || win.minimized || !/^w-[1-9]\d*$/.test(win.id) ||
+      if(!win || !/^w-[1-9]\d*$/.test(win.id) ||
           typeof win.process_instance!=='string' || !win.process_instance.trim())throw Error('No such window');
       return win;
     }
     const before=await resolve();
-    const shot=await control(['screenshot','--window-id',before.id]);
-    if(shot?.format!=='png' || !shot.data)throw Error('No display');
-    const after=await resolve();
-    if(!sameWindow(before,after) || before.title!==after.title)throw Error('Window changed');
-    signal.throwIfAborted();
-    if(!current())throw Error('Session ended');
+    function check(win,minimized) {
+      if(!sameWindow(before,win) || before.title!==win.title || win.minimized!==minimized)throw Error('Window changed');
+    }
+    function authorized() {
+      signal.throwIfAborted();
+      if(!current())throw Error('Session ended');
+    }
+    async function capture() {
+      authorized();
+      const shot=await control(['screenshot','--window-id',before.id]);
+      if(shot?.format!=='png' || !shot.data)throw Error('No display');
+      check(await resolve(),false);
+      authorized();
+      return shot;
+    }
+    async function temporaryRestore() {
+      const clock=inputClock();
+      const hwnd=Number(before.id.slice(2));
+      let initial, foreground=hwnd, dispatched=false;
+      try {
+        // Warm the native helper before the final identity check. Never read keys or selection.
+        const warm=await clock.stamp();
+        if(!Number.isInteger(warm?.input) || warm.input<0)throw Error('Desktop unavailable');
+        await control(['restore','--headed','--window-id',before.id],undefined,async()=>{
+          check(await resolve(),true);
+          initial=await clock.stamp();
+          authorized();
+          if(initial?.input!==warm.input || !initial.foreground || initial.foreground===hwnd)throw Error('Window changed');
+          dispatched=true;
+        });
+        check(await resolve(),false);
+        foreground=(await clock.stamp())?.foreground;
+        if(foreground!==hwnd && foreground!==initial.foreground)throw Error('Window changed');
+        return await capture();
+      } finally {
+        try {
+          if(dispatched && (foreground===hwnd || foreground===initial.foreground)) {
+            // A late cancellation must not strand a restored window. Never repeat a mutation.
+            const cleanup=command || desktop(binary,AbortSignal.timeout(3500),guard);
+            await cleanup(['minimize','--headed','--window-id',before.id],undefined,async()=>{
+              const win=await resolve(cleanup);
+              check(win,false);
+              const now=await clock.stamp();
+              if(win.is_focused!==(foreground===hwnd) || now?.input!==initial.input ||
+                  now.foreground!==foreground)throw Error('Window changed');
+            });
+          }
+        } catch { /* On takeover or uncertainty leave the user's window alone. */ }
+        finally { clock.stop(); }
+      }
+    }
+    authorized();
+    if(before.minimized && !restoreAllowed)throw Error('No such window');
+    const shot=before.minimized ? await withRestore(signal,temporaryRestore) : await capture();
+    authorized();
     const pixels=Buffer.from(shot.data,'base64');
     try {
       const image=electron.nativeImage.createFromBuffer(pixels);
@@ -205,11 +263,11 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
       return jpeg;
     } finally {pixels.fill(0);}
   }
-  async function screenshot(signal, name = targetApp, selectedDisplay = display) {
+  async function screenshot(signal, name = targetApp, selectedDisplay = display, restoreAllowed = false) {
     await guard(signal);
     signal.throwIfAborted();
     if (!current()) throw Error('Session ended');
-    if(name && process.platform==='win32' && !appWindow)return captureNamedWindow(signal,name);
+    if(name && process.platform==='win32' && !appWindow)return captureNamedWindow(signal,name,restoreAllowed);
     const resolve=appWindow || findAppWindow;
     const identity = name && await resolve(signal,name);
     if (name && !identity) throw Error('No such window');
@@ -224,7 +282,12 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
     return source.thumbnail.toJPEG(83);
   }
   async function viewScreenshot(signal, req) {
-    if (targetApp) return screenshot(signal, targetApp, display);
+    if (targetApp) {
+      const named = routine && useFreefall(req) &&
+        !/\b(?:without|do not|don['’]t|never|keep .*minimi[sz]ed|stay minimi[sz]ed|background only)\b/i.test(req.task) &&
+        namesWindow(req.task,targetApp);
+      return screenshot(signal, targetApp, display, named);
+    }
     if (screenContext) {
       await guard(signal);
       return screenContext.capture({ signal, requestId:req.id, authorized:true });
@@ -400,9 +463,11 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         if (req.mode === 'view') {
           progress('reading screen');
           // Start the worker while capturing. Only a verified image reaches the model.
-          const capture = viewScreenshot(signal, req);
-          const [,result] = await Promise.all([capture, dependencies.runFreefall({
-            id:req.id, task:req.task, signal, brief:true,
+          const operation=new AbortController();
+          const readSignal=AbortSignal.any([signal,operation.signal]);
+          const capture = viewScreenshot(readSignal, req);
+          const worker = async()=>dependencies.runFreefall({
+            id:req.id, task:req.task, signal:readSignal, brief:true,
             ask:async messages => {
               const image = await capture;
               progress('analyzing screen');
@@ -411,7 +476,12 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
                 {type:'image_url',image_url:{url:'data:image/jpeg;base64,' + image.toString('base64')}}];
               return ask([{role:'system',content:screenGuide},user]);
             },
-          })]);
+          });
+          const [,result] = await Promise.all([capture,worker()]).catch(async error=>{
+            operation.abort();
+            await capture.catch(()=>{});
+            throw error;
+          });
           if (!stillAllowed() || !result?.findings) throw Error('Unverified');
           const answer=screenAnswer(req.task,result.findings);
           return typeof answer==='string'?{outcome:'task complete',reply:answer}:answer;
