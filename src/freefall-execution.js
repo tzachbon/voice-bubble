@@ -117,6 +117,7 @@ async function registeredApp(app, signal) {
   const {stdout}=await run(exe,['-NoProfile','-NonInteractive','-Command',script],
     {windowsHide:true,signal,timeout:5000,env:{...process.env,VB_APP:appName(app)}});
   const entry=JSON.parse(stdout.trim()||'null');
+  if (Array.isArray(entry)) throw Error('Ambiguous target');
   return entry && validApp(entry.name) && validApp(entry.product) && [entry.name,entry.product].some(name=>appMatches(name,app))
     ? entry : null;
 }
@@ -225,7 +226,7 @@ function structuredDraftTask(task) {
   return name ? `Switch to ${name} and type "draft" into Message ${name}` : null;
 }
 
-function createFreefallExecution({ app, task, draftBody, signal, command, tabs, site, resolveApp = registeredApp, checkAccess = async () => {}, current = () => true }) {
+function createFreefallExecution({ app, task, draftBody, signal, command, tabs, site, progress = () => {}, resolveApp = registeredApp, checkAccess = async () => {}, current = () => true }) {
   if (!validApp(app) || typeof command !== 'function') throw Error('No such window');
   const structuredDraft = draftBody !== undefined;
   if (structuredDraft && !validDraft(draftBody)) throw Error('Invalid text');
@@ -261,15 +262,24 @@ function createFreefallExecution({ app, task, draftBody, signal, command, tabs, 
 
   const native = (args,input) => guarded(()=>command(args,input));
 
+  async function resolveLaunch() {
+    const entry=await resolveApp(app,signal);
+    if (entry || resolveApp!==registeredApp || process.platform!=='win32' || opening()!=='only') return entry;
+    progress('searching start');
+    return require('./windows-start').startApp(app,signal);
+  }
+
   async function findTarget(change) {
     const windows = await native(['list-windows']);
     if (!Array.isArray(windows)) throw Error('No such window');
     if (!targets && installed === undefined && !windows.some(w=>safeWindow(w,app))) {
-      installed = await resolveApp(app, signal);
+      installed = await resolveLaunch();
       signal?.throwIfAborted();
       if (!current()) throw Error('Session ended');
     }
-    const matches = windows.filter(w=>safeWindow(w,app) || (installed && (safeWindow(w,installed.name) || safeWindow(w,installed.product))));
+    const matches = installed?.matchWindows
+      ? await guarded(()=>installed.matchWindows(windows.filter(w=>safeWindow(w,w.app_name))))
+      : windows.filter(w=>safeWindow(w,app) || (installed && (safeWindow(w,installed.name) || safeWindow(w,installed.product))));
     if (matches.length > 1 && (literal || focus || launched)) throw Error('Ambiguous target');
     if (!matches.length) {
       if (!targets && !launched && installed?.path && opening() &&
@@ -394,7 +404,7 @@ function createFreefallExecution({ app, task, draftBody, signal, command, tabs, 
     if (!items || opening() === 'only') {
       const id=nextId++;
       latest=new Map([[id,{application:true}]]);
-      return {controls:[{id,operation:'press',role:'button',name:'Open '+(installed?.product || app),
+      return {press:opening()==='only'?id:undefined,controls:[{id,operation:'press',role:'button',name:'Open '+(installed?.product || app),
         value:items ? '[already open]' : '',group:'Applications'}]};
     }
     const chat = literal ? navigate && !openedChat : !focus;
@@ -446,10 +456,21 @@ function createFreefallExecution({ app, task, draftBody, signal, command, tabs, 
     if (literal || /\b(?:background|without (?:changing|taking|stealing|switching) focus)\b/i.test(task)) return;
     const target=targets.find(w=>w.id===id);
     if (!target) throw Error('Window changed');
-    if (target.is_focused) return;
+    if (target.minimized) {
+      progress('restoring window');
+      await native(['restore','--headed','--window-id',target.id]);
+      await findTarget();
+    }
+    if (targets.some(w=>w.id===id && w.is_focused && !w.minimized)) return;
+    progress('checking result');
     await native(['focus-window','--headed','--window-id',target.id]);
-    await findTarget();
-    if (!targets.some(w=>w.id===id && w.is_focused===true)) throw Error('Unverified');
+    const deadline=Date.now()+1200;
+    do {
+      await findTarget();
+      if (targets.some(w=>w.id===id && !w.minimized && w.is_focused===true)) return;
+      await require('node:timers/promises').setTimeout(90,undefined,{signal});
+    } while (Date.now()<deadline);
+    throw Error('Unverified');
   }
 
   async function executeClick(observed) {
@@ -457,18 +478,50 @@ function createFreefallExecution({ app, task, draftBody, signal, command, tabs, 
       if (launched || !opening()) throw Error('Window changed');
       if (targets && opening()==='only') {
         await findTarget();
-        if (targets.length!==1) throw Error('Ambiguous target');
-        await present(targets[0].id);
+        const first=targets[0];
+        // Opening the app never chooses a document for a later edit.
+        const visible=targets.filter(w=>!w.minimized);
+        const sameProcess=first.process_instance && targets.every(w=>w.pid===first.pid && w.process_instance===first.process_instance);
+        if (targets.length!==1 && !(sameProcess && visible.length<=1)) throw Error('Ambiguous target');
+        await present((visible[0]||first).id);
         result={evidence:'app',outcome:'control verified',reply:'The requested app is already open.'};
         return {done:true};
       }
       if (await findTarget()) throw Error('Window changed');
-      const entry=await resolveApp(app,signal);
-      if (!entry || entry.path!==installed.path || entry.name!==installed.name) throw Error('Window changed');
+      // Start revalidates its pinned identity at dispatch, including the shortcut digest.
+      let entry=installed.open ? installed : await guarded(resolveLaunch);
+      if (!entry || entry.path!==installed.path || entry.name!==installed.name ||
+          entry.link!==installed.link || entry.digest!==installed.digest) throw Error('Window changed');
       launched=true;
-      const started=await native(['launch',entry.path]);
-      const window=await findTarget();
-      if (!started?.window || !sameWindow(started.window,window)) throw Error('Unverified');
+      progress('launch dispatch');
+      let started;
+      const flags=opening()==='only' && process.platform==='win32' ? ['--activate','--headed'] : [];
+      try { started=entry.open ? await guarded(entry.open) : await native(['launch',entry.path,...flags]); }
+      catch (err) {
+        // The native adapter only reports this code for a confirmed non-delivery.
+        if (err.message==='Desktop action failed' && !entry.matchWindows && resolveApp===registeredApp &&
+            process.platform==='win32' && opening()==='only') {
+          progress('searching start');
+          const fallback=await guarded(()=>require('./windows-start').startApp(app,signal));
+          if (!fallback || fallback.path.toLowerCase()!==entry.path.toLowerCase()) throw err;
+          installed=entry=fallback;
+          progress('launch dispatch');
+          await guarded(entry.open);
+        } else if (err.message!=='Unverified' && !(entry.matchWindows && err.message==='Desktop action failed')) throw err;
+      }
+      progress('checking result');
+      // A launcher may exit while a separate UI is starting. Observe, never relaunch.
+      const deadline=Date.now()+5000;
+      let window;
+      for (;;) {
+        try { window=await findTarget(); break; }
+        catch (err) {
+          if (err.message!=='No such window') throw err;
+          if (Date.now()>=deadline) throw Error('Unverified');
+          await require('node:timers/promises').setTimeout(140,undefined,{signal});
+        }
+      }
+      if (!entry.matchWindows && (!started?.window || !sameWindow(started.window,window))) throw Error('Unverified');
       if (opening() !== 'only') return {done:false};
       await present(window.id);
       result={evidence:'app',outcome:'control verified',reply:'The requested app is open.'};
@@ -572,10 +625,14 @@ function createFreefallExecution({ app, task, draftBody, signal, command, tabs, 
 
 async function launchOnly(options) {
   const execution = createFreefallExecution({ ...options, task: `Open ${options.app}` });
+  options.progress?.('finding window');
   const observation = await execution.observe();
   const [control] = observation.controls || [];
   if (observation.controls?.length !== 1 || control.operation !== 'press' || control.group !== 'Applications') throw Error('Unverified');
-  const completed = await execution.execute({ action: 'click', id: control.id });
+  const completed = options.runFreefall ? await options.runFreefall({
+    id:options.id,task:'Open '+options.app,signal:options.signal,observe:async()=>observation,
+    execute:execution.execute,onProgress:options.progress,ask:async()=>{throw Error('No action');},
+  }) : await execution.execute({ action: 'click', id: control.id });
   if (completed?.done !== true || execution.result?.outcome !== 'control verified' || execution.result?.evidence !== 'app') throw Error('Unverified');
   return execution.result;
 }

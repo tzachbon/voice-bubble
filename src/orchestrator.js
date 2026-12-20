@@ -5,7 +5,7 @@ const {validApp,appMatches}=require('./freefall-execution');
 const verifiedOutcomes = new Set(['task complete','text verified','control verified','note saved','playing verified','pause verified']);
 const knownOutcomes = new Set([
   ...verifiedOutcomes,'cancelled','partial','unknown','unverified','draft retained','task failed',
-  'gaming pause','helper failed','no action','controls unavailable','invalid text','window unavailable',
+  'gaming pause','helper failed','ambiguous app','launch blocked','no action','controls unavailable','invalid text','window unavailable',
   'window changed','step limit','invalid response','provider failed','display unavailable','tab unavailable','ambiguous tab','tab not exposed','player unavailable','playback unverified','tool unavailable',
 ]);
 
@@ -57,7 +57,7 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
       const job=waiting.splice(index,1)[0];
       active.set(lane,job);
       job.status='active';
-      emit({...info(job),draftId:job.draftId,early:job.early});
+      emit({...info(job),draftId:job.draftId,early:job.early,goal:job.goal});
       setImmediate(async()=>{
         // A trusted launch can arrive after a named read is accepted but
         // before its first native call. Reorder once, never replay a call.
@@ -120,6 +120,11 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
     const raw=!!describe && input.raw===true && !brief;
     const problem=validate(raw?{task,app:'Desktop'}:input);
     if (problem) return {ok:false,text:problem};
+    if (goal==='app' && !brief && !input.draftId) {
+      const ongoing=[...active.values(),...waiting].find(j=>!j.stopped && j.goal==='app' && !j.brief &&
+        appMatches(j.app,app) && j.task.trim().toLowerCase()===task.trim().toLowerCase());
+      if (ongoing) return {ok:true,id:ongoing.id,text:'That app request is already '+ongoing.status+'. No second launch. Report only verified results.'};
+    }
     if (input.after && !finished.has(input.after) && !waiting.some(j=>j.id===input.after) &&
         ![...active.values()].some(j=>j.id===input.after)) return {ok:false,text:'The preceding task is no longer available.'};
     if (waiting.length>=8) return {ok:false,text:'The task queue is full. No action taken.'};
@@ -129,7 +134,7 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
     if (brief) screen=null;
     waiting.push(job);
     pump();
-    if (job.status==='queued') emit({...info(job),draftId:job.draftId,early:job.early});
+    if (job.status==='queued') emit({...info(job),draftId:job.draftId,early:job.early,goal:job.goal});
     const receipt={ok:true,id,text:'Desktop task '+(job.status==='active'?'started':'queued')+'. ID: '+id+'. Return now. Results will arrive automatically.'};
     if (requestId) {
       requests.set(requestId,receipt);
@@ -195,7 +200,7 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
       }
     },
     forgetScreen(id){if(!id) answers.clear(); else answers.delete(id); if(!id||screen?.id===id)screen=null;},
-    pending(){return [...active.values(),...waiting].map(j=>({...info(j),draftId:j.draftId,early:j.early}));},
+    pending(){return [...active.values(),...waiting].map(j=>({...info(j),draftId:j.draftId,early:j.early,goal:j.goal}));},
     listen(fn){listeners.add(fn);return ()=>listeners.delete(fn);}};
 }
 module.exports={orchestrator,goals,outcomeFor};

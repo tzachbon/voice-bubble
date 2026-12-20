@@ -86,6 +86,50 @@ test('two drafts remain recoverable and clearing prevents queued insertion',asyn
   tools.cancel();
 });
 
+test('a Windows retry can reach the desktop even without a model tool call',async()=>{
+  const {hear,calls}=setup();
+  hear('Try to open Notepad in Windows.',1,true);
+  await next();
+  assert.deepEqual(calls.map(r=>[r.app,r.task,r.goal]),[['Notepad','Open Notepad','app']]);
+});
+test('an ambiguous app asks once without guessing or replaying the request',async()=>{
+  const spoken=[];
+  const session={cancel(){},request:async()=>({outcome:'ambiguous app'})};
+  const tools=codexTools(session,{computer:true,voice:'codex',freefallProvider:'9router',handsFree:true,routineActions:true},()=>true,()=>{});
+  tools.setAppendText(text=>spoken.push(text));
+  tools.onUserSpeech({text:'Open Notes',turnId:1,final:true});
+  await next();await next();
+  assert.equal(spoken.length,1);assert.match(spoken[0],/Which app/);
+  tools.cancel();
+});
+
+test('repeating a pending launch reuses one job and the new turn can still correct it',async()=>{
+  const gate=Promise.withResolvers(),requests=[];
+  const session={cancel(){gate.resolve({outcome:'unverified'})},request:async(_,req)=>{requests.push(req.app);return gate.promise;}};
+  const tools=codexTools(session,{computer:true,voice:'codex',freefallProvider:'9router',handsFree:true,routineActions:true},()=>true,()=>{});
+  tools.onUserSpeech({text:'Open Writer',turnId:1,final:true});await next();
+  tools.onUserSpeech({text:'Open Writer',turnId:2,final:true});
+  assert.equal(JSON.parse((await tools.run('context','')).text).queued.length,0);
+  tools.onUserSpeech({text:'Actually, Editor',turnId:3,final:true});await next();await next();
+  assert.deepEqual(requests,['Writer','Editor']);tools.cancel();
+});
+
+test('a launch reports verified or blocked once even when the voice model has stopped talking',async()=>{
+  for(const outcome of ['control verified','window unavailable']){
+    const spoken=[],events=[];
+    const session={cancel(){},request:async()=>({outcome,evidence:'app'})};
+    const tools=codexTools(session,{computer:true,voice:'codex',freefallProvider:'9router',handsFree:true,routineActions:true},()=>true,(...a)=>events.push(a));
+    tools.setAppendText((...a)=>spoken.push(a));
+    tools.onUserSpeech({text:'Open Studio',turnId:1,final:true});
+    await next();await next();
+    assert.equal(spoken.length,1);
+    assert.equal(spoken[0][1],true);
+    assert.match(spoken[0][0],outcome==='control verified'?/app is open/:/couldn.t find/i);
+    assert.equal(events.at(-1)[3].launch,true);
+    tools.cancel();
+  }
+});
+
 test('a background read finishing during a new turn stays available without answering the new question',async()=>{
   const gate=Promise.withResolvers(),spoken=[],events=[];
   const session={cancel(){},request:()=>gate.promise};

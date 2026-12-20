@@ -638,3 +638,58 @@ test('structured draft rejects invalid body before native access and keeps legac
   await assert.rejects(executor.execute({ action: 'type', id: controls[0].id, text: 'line one\nline two' }), /Invalid text/);
   assert.ok(!f.native.some(call => call.args[0] === 'set-value'));
 });
+
+test('a Start menu launcher can hand off to a verified client window without repeating the launch',async()=>{
+  const client={id:'w-123',pid:12,process_instance:'same',app_name:'StudioGGClient.exe',title:'Studio GG',visible:true,accessible:true,is_focused:true};
+  let launches=0,reads=0;
+  const entry={path:'C:/Program Files/Studio/StudioGG.exe',name:'StudioGG.exe',product:'Studio GG',
+    matchWindows:async windows=>windows.filter(w=>w.pid===12)};
+  const result=await launchOnly({app:'Studio',resolveApp:async()=>entry,signal:new AbortController().signal,
+    command:async args=>{
+      if(args[0]==='list-windows')return launches && ++reads>=2?[client]:[];
+      assert.equal(args[0],'launch');launches++;throw Error('Unverified');
+    }});
+  assert.equal(launches,1);
+  assert.equal(result.evidence,'app');
+});
+
+test('opening an application restores one minimized window from a single process without editing it',async()=>{
+  const rows=['w-a','w-b'].map(id=>({id,pid:123,process_instance:'one',app_name:'Writer.exe',visible:true,accessible:true,minimized:true}));
+  const result=await launchOnly({app:'Writer',command:async args=>{
+    if(args[0]==='list-windows')return structuredClone(rows);
+    assert.equal(args.at(-1),'w-a');
+    if(args[0]==='restore')rows[0].minimized=false;
+    else if(args[0]==='focus-window')rows[0].is_focused=true;
+    else assert.fail(args[0]);
+  }});
+  assert.equal(result.evidence,'app');
+  assert.equal(rows[0].minimized,false);
+  assert.ok(rows[0].is_focused && rows[1].minimized);
+});
+
+test('opening waits for focus after a wrong foreground result, with no second launch',async()=>{
+  let reads=0,focus=0;
+  const row={id:'w-11',pid:123,process_instance:'p',app_name:'Studio.exe',visible:true,accessible:true};
+  const result=await launchOnly({app:'Studio',command:async args=>{
+    if(args[0]==='list-windows')return [{...row,is_focused:++reads===4}];
+    assert.equal(args[0],'focus-window');
+    focus++;
+  }});
+  assert.equal(focus,1);assert.equal(reads,4);assert.equal(result.evidence,'app');
+});
+
+test('an interrupted launch cannot dispatch while looking for the target',async()=>{
+  const stop=new AbortController();
+  let attempts=0;
+  await assert.rejects(launchOnly({app:'Studio',signal:stop.signal,command:async args=>{
+    assert.equal(args[0],'list-windows');return [];
+  },resolveApp:async()=>{
+    stop.abort();
+    return {name:'Studio.exe',path:'C:/Studio.exe',open:async()=>attempts++};
+  }}),/abort/i);
+  assert.equal(attempts,0);
+});
+
+test('Windows Start catalog parses in the bundled Windows PowerShell', {skip:process.platform!=='win32'},async()=>{
+  assert.equal(await require('../src/windows-start').startApp('VoiceBubbleNonexistentTestFixture9'),null);
+});

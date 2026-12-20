@@ -42,7 +42,9 @@ function desktop(binary, signal, checkAccess = checkGames) {
     await checkAccess(signal);
     signal.throwIfAborted();
     const raw = await new Promise((resolve, reject) => {
-      const proc = execFile(binary, [...args, '--timeout-ms', '15000'],
+      const deadline = ['restore','focus-window'].includes(args[0]) ? [] :
+        [args[0] === 'launch' ? '--timeout' : '--timeout-ms', '15000'];
+      const proc = execFile(binary, [...args, ...deadline],
         { signal, timeout: 18000, maxBuffer: 2000000, windowsHide: true },
         (err, stdout) => err && !stdout ? reject(Error('Desktop unavailable')) : resolve(stdout));
       proc.stdin.on('error', () => {});

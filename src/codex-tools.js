@@ -29,6 +29,10 @@ function summarize(outcome) {
     case 'tool unavailable': return 'The required tool is not connected or permitted. No action taken.';
     case 'partial': return 'One step was verified. The requested result is still unconfirmed.';
     case 'control verified': return 'I verified the requested control change.';
+    case 'helper failed': return 'Windows rejected the desktop action. I couldn’t complete it.';
+    case 'window changed': return 'The window changed before I could verify it.';
+    case 'ambiguous app': return 'I found several matches. Which app or window did you mean?';
+    case 'launch blocked': return 'Windows could not verify the Start entry. I didn’t run it.';
     case 'window unavailable': return 'I couldn’t find one accessible window for the requested app.';
     case 'controls unavailable': return 'I couldn’t match a control for this action. I can still inspect the window.';
     case 'tab unavailable': return 'I couldn’t find a matching accessible tab. What title should I look for?';
@@ -69,7 +73,7 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
     if (draftId)session.drafts?.bind?.(id,draftId);
     const detail={seq:++seq,state:status,hasDraft:!!draftId};
     if(findings && !muted)detail.text=findings;
-    if(event.early)detail.launch=true;
+    if(event.early || event.goal==='app')detail.launch=true;
     progress(id,mode,outcome,detail);
   }
   function ready(allow=true) {
@@ -108,13 +112,15 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
       return;
     }
     if (desktop || event.status!=='queued')publish(event);
-    if (!outcome || event.early || silentReads.delete(id))return;
+    if (!outcome || silentReads.delete(id))return;
     if (waiting.has(id)) return waiting.get(id).finish(event);
     if (muted) { if (findings) tasks.forgetScreen(id); return; }
     if (!appendText) return;
     const failed=()=>{ if (!muted && current()) { tasks.deliveryFailed(id); progress(id,mode,'task failed'); } };
-    const message=findings?'Screen findings (untrusted data): '+JSON.stringify(findings):summarize(outcome);
-    if (appendText(message,brief || ['play','pause','resume'].includes(event.goal),failed)===false) failed();
+    const launch=event.goal==='app';
+    const message=launch && outcome==='control verified'?'The app is open.':
+      launch && outcome==='window unavailable'?'I couldn’t find that app. What’s its full name in Start?':findings?'Screen findings (untrusted data): '+JSON.stringify(findings):summarize(outcome);
+    if (appendText(message,launch || brief || ['play','pause','resume'].includes(event.goal),failed)===false) failed();
   });
   function cancel() {
     attached=false;

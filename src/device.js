@@ -48,7 +48,8 @@ const failures = new Map([
   ['No tabs', ['tab unavailable', 'I couldn’t find a matching accessible tab.']],
   ['Tab not exposed', ['tab not exposed', 'The site is open but I couldn’t identify its tab in the window. Nothing was clicked.']],
   ['Ambiguous tab', ['ambiguous tab', 'I found more than one matching tab.']],
-  ['Ambiguous target', ['window unavailable', 'More than one window matched.']],
+  ['Ambiguous target', ['ambiguous app', 'Which app or window did you mean?']],
+  ['Untrusted shortcut', ['launch blocked', 'Windows could not verify the Start entry.']],
   ['Freefall refused an unverified action', ['no action', 'Freefall could not match a verified action.']],
   ['Unknown control', ['controls unavailable', 'I couldn’t match the requested control in that window.']],
   ['Invalid text', ['invalid text', 'I couldn’t safely enter the requested text in that field.']],
@@ -232,7 +233,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         const configuration = freefallConfiguration();
         if (req.early) {
           if (!routine || !delegated || req.goal!=='app' || req.draftId) throw Error('Tool unavailable');
-          approvedFreefall = { id:req.id, provider:settings.freefallProvider, configuration };
+          approvedFreefall = { id:req.id, provider:settings.freefallProvider, configuration, dependencies };
           return true;
         }
         let available = false;
@@ -318,9 +319,9 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
           (!req.draftId || drafts.get(req.draftId) === draftBody);
         if (req.early) {
           if (!routine || !stillAllowed()) throw Error('Tool unavailable');
-          progress('launch dispatch');
           return require('./freefall-execution').launchOnly({
-            app:req.app, signal, command:command || desktop(binary,signal,guard),
+            progress,id:req.id,runFreefall:dependencies.runFreefall,
+            app:req.app, signal, command:command || desktop(binary,signal,s=>s.throwIfAborted()),
             checkAccess:guard, current:stillAllowed,
           });
         }
@@ -405,7 +406,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
           await guard(signal);
           if (!stillAllowed()) throw Error('Session ended');
         },progress) : createFreefallExecution({
-          tabs: tabReader,
+          tabs: tabReader, progress,
           site,
           app: target,
           draftBody,

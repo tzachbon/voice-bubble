@@ -8,7 +8,7 @@ test('direct renderer keeps job truth, safe result text and one-shot readiness',
   let channel;
   const pc={addTrack(){},createDataChannel(){return channel={readyState:'open'}},createOffer:async()=>({}),setLocalDescription:async()=>{},
     iceGatheringState:'complete',localDescription:{sdp:''},setRemoteDescription:async()=>{},close(){}};
-  const ctx=vm.createContext({window:{bubble:shell},document:{getElementById:el},navigator:{mediaDevices:{getUserMedia:async()=>({getAudioTracks:()=>[{}],getTracks:()=>[]})}},
+  const ctx=vm.createContext({window:{bubble:shell,startupAudio:async(_,stream)=>({stream,ready:report=>report('live'),stop(){}})},document:{getElementById:el},navigator:{mediaDevices:{getUserMedia:async()=>({getAudioTracks:()=>[{}],getTracks:()=>[]})}},
     AudioContext:class{createAnalyser(){return {getByteTimeDomainData(){}}}createMediaStreamSource(){return {connect(){}}}close(){}},
     RTCPeerConnection:class{constructor(){return pc}},performance,requestAnimationFrame(){},cancelAnimationFrame(){},setTimeout:()=>0,clearTimeout(){},
     getSelection:()=>({selectAllChildren(){}}),crypto});
@@ -16,6 +16,7 @@ test('direct renderer keeps job truth, safe result text and one-shot readiness',
   await b.show();
   const emit=e=>channel.onmessage({data:JSON.stringify(e)});
   emit({type:'session.started'});emit({type:'session.started'});
+  assert.equal(el('status').textContent,'Ready');
   emit({type:'input_transcript.added',item:{text:'hi'},start_ms:1,end_ms:2});
   emit({type:'input_transcript.added',item:{text:'again'},start_ms:3,end_ms:4});
   assert.deepEqual(calls.filter(c=>c[0]==='ready'),[['ready','t'],['ready','t',false]]);

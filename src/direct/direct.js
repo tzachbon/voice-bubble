@@ -15,6 +15,7 @@ function stop() {
   clearTimeout(c.timer);
   clearTimeout(c.delegateTimer);
   cancelAnimationFrame(c.frame);
+  c.startup?.stop();
   c.pc?.close();
   c.input?.getTracks().forEach(t=>t.stop());
   c.audio?.pause();
@@ -39,8 +40,19 @@ function onData(c,event) {
   const {type,delegation}=event;
   if(type==='session.started') {
     clearTimeout(c.timer);
-    if(!c.ready){c.ready=true;if(c.voice==='codex')shell.voiceReady?.(c.token);}
-    show('idle','Listening');
+    if(c.ready)return;
+    c.ready=true;
+    if(c.voice==='codex'){
+      shell.voiceReady?.(c.token);
+      c.readyUntil=performance.now()+1200;
+      c.startup?.ready(state=>{
+        if(call!==c||c.muted||state==='live')return;
+        c.heard=true;
+        shell.voiceReady?.(c.token,false);
+        if(state==='repeat'){c.repeat=true;c.spoke=0;}
+      });
+    }
+    show('idle','Ready');
     return;
   }
   if(type==='session.usage.updated')return shell.liveUsage(c.token,event.usage?.seconds);
@@ -95,6 +107,7 @@ function animate(c) {
   const now=performance.now(),out=c.output?.()||0,level=c.muted?0:c.mic();
   if(level>5) {
     c.spoke=now;
+    if(c.ready)c.repeat=false;
     if(c.voice==='codex' && c.ready && !c.heard){c.heard=true;shell.voiceReady?.(c.token,false);}
   }
   const speaking=out>1;
@@ -108,7 +121,7 @@ function animate(c) {
     else if(speaking)show('speaking','Speaking');
     else if(now-c.spoke<300&&c.spoke)show('user','Hearing you');
     else if(c.spoke&&now-c.spoke<12000)show('thinking','Thinking…');
-    else show('idle','Listening');
+    else show('idle',c.repeat?'Please repeat':now<c.readyUntil?'Ready':'Listening');
   }
   bar.style.setProperty('--level',Math.min(1,Math.max(out,level)/10));
   c.frame=requestAnimationFrame(()=>animate(c));
@@ -131,8 +144,15 @@ async function start(){
     c.input=stream;
     c.context=new AudioContext();
     c.mic=levels(c,stream);
+    if(c.voice==='codex'){
+      const startup=await window.startupAudio(c.context,stream);
+      if(c!==call)return startup.stop();
+      c.startup=startup;
+      if(c.muted)startup.mute(true);
+    }
+    const outgoing=c.startup?.stream||stream;
     const pc=c.pc=new RTCPeerConnection();
-    pc.addTrack(stream.getAudioTracks()[0],stream);
+    pc.addTrack(outgoing.getAudioTracks()[0],outgoing);
     pc.ontrack=({track})=>{
       if(c!==call)return;
       const audio=c.audio=new Audio();
@@ -177,7 +197,7 @@ function renderJobs(c) {
   c.active=id;
   $('cancel').hidden=!id;
   if(!id)return;
-  const label=job.phase||(job.state==='queued'?'Waiting':names[job.mode]);
+  const label=job.state==='queued'?'Queued':job.phase||names[job.mode];
   $('work').textContent=c.jobs.size>1?label+' · '+(c.jobs.size-1)+' more':label;
 }
 // Track every job by ID. Ignore late, repeated, out-of-order and malformed packets.
@@ -192,7 +212,11 @@ shell.onCodexTask((token,id,mode,outcome,detail)=>{
     c.finished.add(id);
     c.jobs.delete(id);
     if(info.hasDraft===true||typeof info.text==='string')showResult(id,info.hasDraft===true?null:info.text.slice(0,4000),outcome==='text verified');
-    if(!c.jobs.size)$('work').textContent=outcome||state;
+    if(!c.jobs.size)$('work').textContent=outcome==='cancelled'?'Cancelled':
+      info.launch && outcome==='control verified'?'Completed · App opened':
+      info.launch && outcome==='ambiguous app'?'Blocked · Which app?':
+      info.launch && outcome==='window unavailable'?'Blocked · App not found':
+      state==='complete'?'Completed · '+outcome:'Blocked · '+(outcome||'Not verified');
   } else {
     if(!job&&c.muted)return;
     c.jobs.set(id,{mode,seq,state,phase:job?.phase||(info.launch&&state==='active'?'Opening app…':null)});
@@ -222,6 +246,7 @@ $('mute').onclick=()=>{
   if(!call?.input)return;
   call.muted=!call.muted;
   call.input.getAudioTracks()[0].enabled=!call.muted;
+  call.startup?.mute(call.muted);
   call.words='';
   shell.codexMute(call.token,call.muted);
   $('mute').textContent=call.muted?'Unmute':'Mute';

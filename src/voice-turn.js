@@ -6,13 +6,13 @@ const {appMatches,validApp}=require('./freefall-execution');
 // resolver must still find one verified native target before any side effect.
 function launchTarget(text, final) {
   if (text.length>500 || /[\r\n"“”]/.test(text)) return;
-  const start=text.trim().match(/^(?:(?:please|can you|could you|בבקשה)\s+)?(?:open|launch|start|(?:ת?פתח|תפתחי|פתחי)(?:\s+את)?)\s+(.+)$/iu);
+  const start=text.trim().match(/^(?:(?:please|can you|could you|בבקשה)\s+)?(?:try to\s+)?(?:open|launch|start|(?:ת?פתח|תפתחי|פתחי)(?:\s+את)?)\s+(.+)$/iu);
   if(!start)return;
   const parts=start[1].split(/(?:[,.\s…]+)(?:actually|instead|i meant|בעצם|התכוונתי)\s*[,.:]?\s*/iu);
   const phrase=parts.at(-1).replace(/^(?:(?:open|launch|start|את)\s+)/i,'');
   const boundary=/\s+(?:and|then)(?:\s|$)|\s+ו(?:ת|א|ב|ה|ש|כ|ל|נ|ס|פ|ג|מ|ק|ר)/iu.exec(phrase);
   if(!boundary && !final)return;
-  const name=phrase.slice(0,boundary?.index??phrase.length).trim().replace(/[.,!?…]+$/u,'');
+  const name=phrase.slice(0,boundary?.index??phrase.length).trim().replace(/[.,!?…]+$/u,'').replace(/\s+(?:in|on) Windows$/i,'');
   if(!/^[\p{L}\p{N}][\p{L}\p{N} ׳'-]{0,63}$/u.test(name) ||
     /^(?:a |the |my |את |לא )|\b(?:if|unless|not|file|folder|when|maybe|in|to|or)\b|(?:^|\s)(?:אם|או|לא)(?:\s|$)/iu.test(name))return;
   const app=new Map([['כרום','Chrome'],['גוגל כרום','Chrome'],['אדג׳','Edge'],["אדג'",'Edge'],['אדג','Edge']]).get(name)||name;
