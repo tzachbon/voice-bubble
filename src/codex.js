@@ -105,7 +105,7 @@ function codexAnswer(offer, signal, tools = {}, launch = spawn, executable = cod
           }
           const reply = ['context','cancel'].includes(args.mode) && args.id ? await run(args.mode,args.id)
             : requiresTargetApp && tools.orchestrated && ['act','brief','view','update'].includes(args.mode)
-            ? await run(args.mode,args.task,args.app,{goal:args.goal,subject:args.subject,id:args.id,requestId,...(draft && (reuse?{reuseDraft:true}:{draftText:args.draftText})),awaitFindings:true,...(media && {resultWait:2500})})
+            ? await run(args.mode,args.task,args.app,{goal:args.goal,subject:args.subject,id:args.id,requestId,...(draft && (reuse?{reuseDraft:true}:{draftText:args.draftText})),awaitFindings:true,speakFindings:true,...(media && {resultWait:2500})})
             : args.app === undefined ? await run(args.mode,args.task) : await run(args.mode,args.task,args.app);
           if (reply) result = {success:reply.ok,contentItems:[{type:'inputText',text:reply.text}]};
         } catch {
@@ -122,7 +122,7 @@ function codexAnswer(offer, signal, tools = {}, launch = spawn, executable = cod
     tools.setAppendText?.((text,speak=false,onFailure)=>{
       if (closed || !ready || signal.aborted || !threadId || !child.stdin.writable || typeof text !== 'string' || !text.trim() ||
           // 480 characters of findings can double in size when quoted as JSON.
-          text.length > (speak ? 1024 : 600) || appendIds.size >= 100) return false;
+          text.length > (speak ? 1200 : 600) || appendIds.size >= 100) return false;
       const id=nextAppendId++;
       appendIds.set(id,onFailure);
       try {
@@ -169,9 +169,12 @@ function codexAnswer(offer, signal, tools = {}, launch = spawn, executable = cod
       if (error || (method && id != null)) return stop();
       if (method) {
         if (!threadId || params?.threadId !== threadId) return;
+        if (ready && method==='thread/realtime/itemAdded' && params.item?.type==='handoff_request')
+          tools.onHandoff?.(params.item.input_transcript);
         if (method==='thread/realtime/transcript/delta') userSpeech(params,false);
         if (method==='thread/realtime/transcript/done') userSpeech(params,true);
-        if (method==='thread/realtime/transcript/delta' && params.role==='assistant') tools.heardAssistant?.();
+        if (method==='thread/realtime/transcript/delta' && params.role==='assistant' && params.delta) tools.heardAssistant?.(params.delta,false);
+        if (method==='thread/realtime/transcript/done' && params.role==='assistant') tools.heardAssistant?.(params.text,true);
         if (method === 'thread/realtime/closed' || method === 'thread/realtime/error') return stop();
         if (method !== 'thread/realtime/sdp') return;
         if (typeof params.sdp !== 'string' || !params.sdp.startsWith('v=0') || params.sdp.length > 65536) return stop();
@@ -220,7 +223,7 @@ function codexAnswer(offer, signal, tools = {}, launch = spawn, executable = cod
         if (!Array.isArray(result?.data) || result.nextCursor ||
             result.data.some(server => server?.runtimeStatus !== 'disabled')) return stop();
         send('thread/realtime/start',{threadId,outputModality:'audio',version:'v3',includeStartupContext:false,
-          ...(requiresTargetApp && {delegationAckFiller:false}), prompt:instructions,
+          ...(requiresTargetApp && {delegationAckFiller:true}), prompt:instructions,
           transport:{type:'webrtc',sdp:offer}},5);
       } else if (id === 5) accepted = true;
       if (!ready && accepted && sdp) {

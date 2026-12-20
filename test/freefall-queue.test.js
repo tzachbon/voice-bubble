@@ -356,7 +356,41 @@ test('Freefall tells the caller why a job failed without sending private reply t
   assert.equal(f.calls[1].req.brief,true);
 });
 
-test('spoken update skips canned filler and hands the findings back to the voice model',windowsFreefall,async()=>{
+test('a matching handoff and final transcript start one named read before the tool arrives',windowsFreefall,async t=>{
+  const work=pending();
+  const q=queueFixture({settings:{...freefallSettings,handsFree:true,routineActions:true},request:()=>work.promise});
+  const v=codexFixture(q.tools);
+  t.after(()=>v.controller.abort());
+  v.begin();await v.answer;
+  const signal=(kind,extra)=>v.emit({method:'thread/realtime/'+kind,params:{threadId:'ours',...extra}});
+  const text='Look at Editor and summarize the conversation for me.';
+  signal('transcript/delta',{role:'user',delta:text});
+  const item={type:'handoff_request',handoff_id:'one',input_transcript:text};
+  signal('itemAdded',{item});
+  await nextTurn();
+  assert.equal(q.calls.length,0);
+  signal('transcript/done',{role:'user',text});
+  signal('itemAdded',{item});
+  await tick(()=>q.calls.length===1,'start before the slower tool call');
+  assert.equal(q.calls[0].req.task,text);
+  assert.equal(q.calls[0].req.app,'Editor');
+  const read=(id,task='Summarize the conversation in Editor',app='Editor')=>v.emit({id,method:'item/tool/call',
+    params:{threadId:'ours',callId:String(id),tool:'voice_bubble',arguments:{mode:'brief',app,task}}});
+  read(91,'Look at the conversation named Editor and summarize the conversation for the user.','Current window');
+  work.resolve({outcome:'task complete',reply:'Launch is Thursday.'});
+  const speech=()=>v.sent.filter(m=>m.method==='thread/realtime/appendSpeech');
+  await tick(()=>speech().length);
+  signal('transcript/delta',{role:'assistant',delta:'Launch is Thursday.'});
+  signal('transcript/done',{role:'assistant',text:'Launch is Thursday.'});
+  read(92);
+  await tick(()=>v.sent.some(m=>m.id===92) && v.sent.some(m=>m.id===91));
+  assert.equal(q.calls.length,1);
+  assert.equal(speech().length,1);
+  read(93,'What is the filename?');
+  await tick(()=>q.calls.length===2);
+});
+
+test('a brief acknowledges early, then explicitly speaks verified findings only once',windowsFreefall,async()=>{
   const work=pending();
   const queue=queueFixture({settings:freefallSettings,request:()=>work.promise});
   const voice=codexFixture(queue.tools);
@@ -364,7 +398,7 @@ test('spoken update skips canned filler and hands the findings back to the voice
   await voice.answer;
   try {
     const start=voice.sent.find(m=>m.method==='thread/realtime/start').params;
-    assert.equal(start.delegationAckFiller,false);
+    assert.equal(start.delegationAckFiller,true);
     assert.match(start.prompt,/status update/i);
     assert.match(start.prompt,/paraphrase/i);
     voice.emit({id:92,method:'item/tool/call',params:{threadId:'ours',tool:'voice_bubble',callId:'fresh',
@@ -375,14 +409,87 @@ test('spoken update skips canned filler and hands the findings back to the voice
     assert.ok(JSON.parse((await queue.tools.run('context','')).text).active);
     const facts='The Windows build passed. The Mac build is still running. ' + '"a" '.repeat(100).trim();
     work.resolve({outcome:'task complete',reply:facts});
+    const speech=()=>voice.sent.filter(m=>m.method==='thread/realtime/appendSpeech');
+    await tick(()=>speech().length);
+    assert.ok(speech()[0].params.text.includes(JSON.stringify(facts)));
+    voice.reply(speech()[0].id,{});
+    assert.ok(!voice.sent.some(m=>m.id===92),'writing to the pipe does not prove a spoken answer');
+    voice.emit({method:'thread/realtime/transcript/delta',params:{threadId:'ours',role:'assistant',delta:'The Windows build passed.'}});
     await tick(()=>voice.sent.some(m=>m.id===92));
     const reply=voice.sent.find(m=>m.id===92).result;
     assert.equal(reply.success,true);
-    assert.ok(reply.contentItems[0].text.includes(JSON.stringify(facts)));
-    assert.ok(!voice.sent.some(m=>m.method==='thread/realtime/appendSpeech'));
+    assert.doesNotMatch(reply.contentItems[0].text,/Windows build/);
+    assert.match(reply.contentItems[0].text,/silent/i);
+    assert.equal(speech().length,1);
     assert.match((await queue.tools.run('context','')).text,/Windows build passed/);
     assert.equal(queue.calls.length,1);
   } finally { voice.controller.abort(); }
+});
+
+test('an answer ready mid-turn waits for the speaker and the acknowledgement to finish',windowsFreefall,async t=>{
+  const q=queueFixture({settings:freefallSettings,request:()=>({outcome:'task complete',reply:'The meeting moved to Friday.'})});
+  const v=codexFixture(q.tools);
+  t.after(()=>v.controller.abort());
+  v.begin();await v.answer;
+  const say=(role,kind,text)=>v.emit({method:'thread/realtime/transcript/'+kind,params:{threadId:'ours',role,text,delta:text}});
+  say('user','delta','Look at Editor');
+  v.emit({id:90,method:'item/tool/call',params:{threadId:'ours',tool:'voice_bubble',callId:'read',
+    arguments:{mode:'brief',app:'Editor',task:'Look at Editor'}}});
+  await tick(()=>q.events.some(e=>e[2]==='task complete'));
+  const speech=()=>v.sent.find(m=>m.method==='thread/realtime/appendSpeech');
+  assert.ok(!speech());
+  say('assistant','delta','Got it');
+  say('user','done','Look at Editor');
+  assert.ok(!speech());
+  say('assistant','done','Got it');
+  await tick(speech);
+  say('assistant','delta','Okay.');
+  await nextTurn();
+  assert.ok(!v.sent.some(m=>m.id===90),'an acknowledgement does not count as the answer');
+  say('assistant','delta',' The meeting moved to Friday.');
+  await tick(()=>v.sent.some(m=>m.id===90));
+  assert.equal(q.calls.length,1);
+});
+
+for(const condition of ['silent','acknowledgement only','muted','interrupted','stopped']){
+  test('speech recovery when '+condition+' never repeats an inspection',windowsFreefall,async t=>{
+    t.mock.timers.enable({apis:['setTimeout']});
+    const q=queueFixture({settings:freefallSettings,request:()=>({outcome:'task complete',reply:'The release is Tuesday.'})});
+    const v=codexFixture(q.tools);
+    t.after(()=>v.controller.abort());
+    v.begin();await v.answer;
+    v.emit({id:90,method:'item/tool/call',params:{threadId:'ours',tool:'voice_bubble',callId:'read',
+      arguments:{mode:'brief',app:'Editor',task:'Look at Editor'}}});
+    const speech=()=>v.sent.filter(m=>m.method==='thread/realtime/appendSpeech');
+    await tick(()=>speech().length===1);
+    v.reply(speech()[0].id,{});
+    if(condition==='acknowledgement only'){
+      const note='Sure, I will take a look at that conversation for you.';
+      for(const kind of ['delta','done'])v.emit({method:'thread/realtime/transcript/'+kind,params:{threadId:'ours',role:'assistant',delta:note,text:note}});
+    }
+    if(condition==='muted'){q.tools.setMuted(true);q.tools.setMuted(false);}
+    if(condition==='interrupted')q.tools.onUserSpeech({turnId:2,text:'Actually',final:false});
+    if(condition==='stopped')v.controller.abort();
+    t.mock.timers.tick(10000);
+    await nextTurn();
+    const reply=v.sent.find(m=>m.id===90)?.result.contentItems[0].text;
+    if(condition==='silent'||condition==='acknowledgement only')assert.match(reply,/release is Tuesday/);
+    else assert.doesNotMatch(reply||'',/Tuesday/);
+    assert.equal(speech().length,1);
+    assert.equal(q.calls.filter(c=>c.req).length,1);
+  });
+}
+
+test('incomplete or conflicting handoffs cannot start an early read',windowsFreefall,async t=>{
+  const q=queueFixture({settings:{...freefallSettings,handsFree:true,routineActions:true}});
+  t.after(()=>q.tools.cancel());
+  for(const [index,app] of ['Editor or Calendar','Editor and Calendar','Editor'].entries()){
+    const text='Look at '+app+' and summarize the conversation.';
+    q.tools.onUserSpeech({turnId:index+1,text,final:true});
+    q.tools.onHandoff(index===2?text.replace('Editor','Calendar'):text);
+    await nextTurn();
+  }
+  assert.equal(q.calls.length,0);
 });
 
 test('screen questions use the selected Freefall queue and can be tracked while speaking',windowsFreefall,async()=>{
@@ -435,9 +542,12 @@ for (const [app,task] of [
   work.resolve('The build is waiting for review.');
   for(let i=0;i<250&&!steps.includes('task complete');i++) await new Promise(resolve=>setTimeout(resolve,20));
   assert.deepEqual(steps,['view','reading screen','window','analyzing screen','model','task complete']);
+  await tick(()=>voice.sent.some(m=>m.method==='thread/realtime/appendSpeech'));
+  const speech=voice.sent.find(m=>m.method==='thread/realtime/appendSpeech');
+  voice.emit({id:speech.id,error:{code:-32601}});
   await tick(()=>voice.sent.some(m=>m.id===93));
   assert.match(voice.sent.find(m=>m.id===93).result.contentItems[0].text,/waiting for review/);
-  assert.ok(!voice.sent.some(m=>m.method==='thread/realtime/appendSpeech'));
+  assert.equal(voice.sent.filter(m=>m.method==='thread/realtime/appendSpeech').length,1);
   assert.match((await tools.run('context','')).text,/waiting for review/);
 });
 
