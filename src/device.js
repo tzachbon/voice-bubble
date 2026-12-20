@@ -3,9 +3,9 @@ const path = require('node:path');
 const run = require('node:util').promisify(require('node:child_process').execFile);
 const { draftRequest, insertDraft, openNote } = require('./draft');
 const { randomUUID } = require('node:crypto');
-const { validRequest, endpoint, runAgent, checkGames, complete, desktop } = require('./agent');
+const { screenAnswer, screenGuide, validRequest, endpoint, runAgent, checkGames, complete, desktop } = require('./agent');
 const { freefallEnabled } = require('./logic');
-const { createFreefallExecution, validApp, appMatches } = require('./freefall-execution');
+const { safeWindow, sameWindow, createFreefallExecution, validApp, appMatches } = require('./freefall-execution');
 const {searchDraft,webSearch}=require('./web-search');
 const { inventory, followUp, siteTab } = require('./site-tab');
 
@@ -125,27 +125,21 @@ function deviceSession({ settings, current, approve, execute, reports, onProgres
 
 // Identify the native process, not a browser tab with the app in its title.
 async function findAppWindow(signal, name) {
-  const mac = process.platform === 'darwin';
-  if (!mac && process.platform !== 'win32') return null;
+  if (process.platform !== 'darwin') return null;
   const t3 = appMatches(name,'T3');
-  const exe = mac ? '/usr/bin/osascript' : path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe');
-  const args = mac ? ['-l','JavaScript','-e',
-    "ObjC.import('CoreGraphics'); ObjC.import('Foundation'); const name=ObjC.unwrap($.NSProcessInfo.processInfo.environment.objectForKey('VB_TARGET_APP')); ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(17,0)).filter(w=>w.kCGWindowLayer===0 && (name==='T3' ? /^T3([ -]?Code)?( \\(Nightly\\))?$/i.test(w.kCGWindowOwnerName) : w.kCGWindowOwnerName.toLowerCase()===name.toLowerCase())).map(w=>w.kCGWindowNumber).join(',')"]
-    : ['-NoProfile','-NonInteractive','-Command',
-      (t3 ? "Get-Process -Name 'T3*' | Where-Object { $_.ProcessName -match '^T3([ -]?Code)?( \\(Nightly\\))?$' }"
-          : "Get-Process | Where-Object { $_.ProcessName -eq $env:VB_TARGET_APP }") +
-      " | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { '{0}:{1}:{2}' -f $_.MainWindowHandle.ToInt64(),$_.Id,$_.StartTime.Ticks }"];
-  const env = {...process.env, VB_TARGET_APP:mac&&t3?'T3':appMatches(name,'Chrome')?(mac?'Google Chrome':'chrome'):name.replace(/\.exe$/i,'')};
-  const result = await run(exe,args,{windowsHide:true,signal,timeout:3000,env}).catch(()=>null);
+  const args = ['-l','JavaScript','-e',
+    "ObjC.import('CoreGraphics'); ObjC.import('Foundation'); const name=ObjC.unwrap($.NSProcessInfo.processInfo.environment.objectForKey('VB_TARGET_APP')); ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(17,0)).filter(w=>w.kCGWindowLayer===0 && (name==='T3' ? /^T3([ -]?Code)?( \\(Nightly\\))?$/i.test(w.kCGWindowOwnerName) : w.kCGWindowOwnerName.toLowerCase()===name.toLowerCase())).map(w=>w.kCGWindowNumber).join(',')"];
+  const env = {...process.env, VB_TARGET_APP:t3?'T3':appMatches(name,'Chrome')?'Google Chrome':name.replace(/\.exe$/i,'')};
+  const result = await run('/usr/bin/osascript',args,{windowsHide:true,signal,timeout:3000,env}).catch(()=>null);
   const id = result?.stdout.trim();
-  return (mac ? /^[1-9]\d*$/ : /^[1-9]\d*:\d+:\d+$/).test(id) ? id : null;
+  return /^[1-9]\d*$/.test(id) ? id : null;
 }
 
 function asksForT3(task) {
   return /\b(?:open|locate|at|in|on|see|read|check|describe|summari[sz]e|show me|look into|inspect|view|what['’]s happening with)\s+(?:(?:the|my|this|um|uh|at)\W+){0,6}t[ -]?(?:3|three)\b|^\s*t[ -]?(?:3|three)\b/i.test(task);
 }
 
-function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, appWindow = findAppWindow, command, tabs, siteReader, browserContext={}, freefall: freefallOverrides, screenContext } = {}) {
+function localAgent(electron, win, settings, current, { plan: chatAccount, reports, checkAccess = checkGames, onProgress, drafts = {}, writeNote = openNote, typeDraft = insertDraft, appWindow, command, tabs, siteReader, browserContext={}, freefall: freefallOverrides, screenContext } = {}) {
   const { app, safeStorage, dialog, desktopCapturer, screen } = electron;
   const guard = settings.allowDuringGames === true ? signal => signal.throwIfAborted() : checkAccess;
   const binary = app.isPackaged
@@ -180,18 +174,51 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
     });
     return choice.response === 1 && !signal.aborted && current();
   };
+  async function captureNamedWindow(signal,name) {
+    const control=command || desktop(binary,signal,guard);
+    async function resolve() {
+      signal.throwIfAborted();
+      if(!current())throw Error('Session ended');
+      const windows=await control(['list-windows']);
+      const matches=windows.filter(w=>safeWindow(w,name));
+      if(matches.length>1)throw Error('Ambiguous target');
+      const win=matches[0];
+      if(!win || win.minimized || !/^w-[1-9]\d*$/.test(win.id) ||
+          typeof win.process_instance!=='string' || !win.process_instance.trim())throw Error('No such window');
+      return win;
+    }
+    const before=await resolve();
+    const shot=await control(['screenshot','--window-id',before.id]);
+    if(shot?.format!=='png' || !shot.data)throw Error('No display');
+    const after=await resolve();
+    if(!sameWindow(before,after) || before.title!==after.title)throw Error('Window changed');
+    signal.throwIfAborted();
+    if(!current())throw Error('Session ended');
+    const pixels=Buffer.from(shot.data,'base64');
+    try {
+      const image=electron.nativeImage.createFromBuffer(pixels);
+      if(image.isEmpty())throw Error('No display');
+      const {width,height}=image.getSize();
+      const scale=Math.min(1,2048/width,1600/height);
+      const jpeg=(scale<1?image.resize({width:Math.round(width*scale)}):image).toJPEG(88);
+      if(!jpeg.length)throw Error('No display');
+      return jpeg;
+    } finally {pixels.fill(0);}
+  }
   async function screenshot(signal, name = targetApp, selectedDisplay = display) {
     await guard(signal);
     signal.throwIfAborted();
     if (!current()) throw Error('Session ended');
-    const identity = name && await appWindow(signal,name);
+    if(name && process.platform==='win32' && !appWindow)return captureNamedWindow(signal,name);
+    const resolve=appWindow || findAppWindow;
+    const identity = name && await resolve(signal,name);
     if (name && !identity) throw Error('No such window');
     signal.throwIfAborted();
     const screens = await desktopCapturer.getSources({ types: [name ? 'window' : 'screen'], thumbnailSize: { width: 1600, height: 1000 } });
     signal.throwIfAborted();
     const source = name ? screens.find(s => s.id.startsWith('window:' + identity.split(':')[0] + ':'))
       : screens.find(s => s.display_id === String(selectedDisplay.id));
-    if (name && (!source || source.thumbnail.isEmpty() || await appWindow(signal,name) !== identity)) throw Error('No such window');
+    if (name && (!source || source.thumbnail.isEmpty() || await resolve(signal,name) !== identity)) throw Error('No such window');
     signal.throwIfAborted();
     if (!current() || !source || source.thumbnail.isEmpty()) throw Error('No display');
     return source.thumbnail.toJPEG(83);
@@ -213,7 +240,6 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
       const view = req.mode === 'view';
       targetApp = view && asksForT3(req.task) ? 'T3 Code' : null;
       const currentWindow = view && useFreefall(req) && typeof req.app === 'string' && /^current window$/i.test(req.app.trim());
-      if (currentWindow) targetApp=null;
       if (view && useFreefall(req) && req.app !== undefined && !currentWindow) {
         if (!validApp(req.app) || (targetApp && !appMatches(req.app,targetApp))) throw Error('No such window');
         targetApp = req.app;
@@ -383,11 +409,12 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
               const user = messages.at(-1);
               user.content = [{type:'text',text:req.task},
                 {type:'image_url',image_url:{url:'data:image/jpeg;base64,' + image.toString('base64')}}];
-              return ask(messages);
+              return ask([{role:'system',content:screenGuide},user]);
             },
           })]);
           if (!stillAllowed() || !result?.findings) throw Error('Unverified');
-          return {outcome:'task complete',reply:result.findings};
+          const answer=screenAnswer(req.task,result.findings);
+          return typeof answer==='string'?{outcome:'task complete',reply:answer}:answer;
         }
         const control = command || desktop(binary, signal, activeSignal => activeSignal.throwIfAborted());
         const tabReader=tabs || (!command && process.platform==='win32' && require('./windows-tabs')(signal));

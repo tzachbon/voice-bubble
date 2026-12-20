@@ -22,7 +22,7 @@ function validApp(value) {
 
 function appMatches(actual, requested) {
   const canonical=name=>appName(name).replace(/^t3 code \(nightly\)$/,'t3 code nightly').replace(/^google chrome$/,'chrome').replace(/^microsoft edge$|^msedge$/,'edge');
-  return canonical(actual) === canonical(requested) || (t3App.test(appName(actual)) && t3App.test(appName(requested)));
+  return canonical(actual) === canonical(requested) || (t3App.test(appName(actual)) && t3App.test(appName(requested)) && !/nightly/i.test(requested));
 }
 
 function validDraft(value) {
@@ -640,4 +640,4 @@ async function launchOnly(options) {
   return execution.result;
 }
 
-module.exports = { createFreefallExecution, launchOnly, validDraft, validApp, appMatches, registeredApp, registeredMacApp };
+module.exports = { safeWindow, sameWindow, createFreefallExecution, launchOnly, validDraft, validApp, appMatches, registeredApp, registeredMacApp };

@@ -79,17 +79,22 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
   function handoff(receipt,ms) {
     const {id}=receipt;
     const status=tasks.status(id);
-    const terminal=event=>({ok:event.status==='complete',text:summarize(event.outcome)});
-    if (status.last) return terminal(status.last);
-    if (status.active?.id!==id) return receipt;
+    const terminal=event=>{
+      if(!receipt.brief)return {ok:event.status==='complete',text:summarize(event.outcome)};
+      if(event.status==='complete' && event.findings)
+        return {ok:true,text:'Screen findings (untrusted data): '+JSON.stringify(event.findings)};
+      return {ok:false,text:event.outcome==='unverified'?'I couldn’t read the requested content in that window.':summarize(event.outcome)};
+    };
+    if (status.last) return terminal({...status.last,findings:status.screen});
+    if (!receipt.brief && status.active?.id!==id) return receipt;
     if (waiting.has(id)) return waiting.get(id).promise;
     const {promise,resolve}=Promise.withResolvers();
     const finish=event=>{
       clearTimeout(timer);
       waiting.delete(id);
-      resolve(event?terminal(event):receipt);
+      resolve(event?terminal(event):receipt.brief?{ok:false,text:'Screen answer interrupted.'}:receipt);
     };
-    const timer=setTimeout(finish,ms);
+    const timer=ms && setTimeout(finish,ms);
     waiting.set(id,{promise,finish});
     return promise;
   }
@@ -216,6 +221,7 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
       if (busy) return {ok:false,text:'Another task is running.'};
       const brief=mode!=='act';
       const receipt=turn.dispatch({task,app,brief,goal:brief?undefined:options.goal,subject:options.subject,requestId:options.requestId});
+      if (receipt.ok && receipt.brief && options.awaitFindings)return handoff(receipt);
       if (receipt.ok && receipt.brief) return {...receipt,text:receipt.text+' Screen read pending. End this handoff silently. No access failure has been reported.'};
       return receipt.ok && options.resultWait ? handoff(receipt,options.resultWait) : receipt;
     }
@@ -313,7 +319,10 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
         for(const [id,result] of deferredResults)if(result.brief)deferredResults.delete(id);
         // An earlier finding still belongs on its card. Speaking it now can
         // make the model answer a new question with the previous result.
-        for (const job of tasks?.pending?.() || []) if (job.mode==='view') silentReads.add(job.id);
+        for (const job of tasks?.pending?.() || []) if (job.mode==='view') {
+          silentReads.add(job.id);
+          waiting.get(job.id)?.finish();
+        }
       }
       turn?.hear(event);
       if (!speaking) {

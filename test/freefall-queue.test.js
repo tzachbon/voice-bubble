@@ -369,26 +369,18 @@ test('spoken update skips canned filler and hands the findings back to the voice
     assert.match(start.prompt,/paraphrase/i);
     voice.emit({id:92,method:'item/tool/call',params:{threadId:'ours',tool:'voice_bubble',callId:'fresh',
       arguments:{mode:'brief',task:'Give me a status update on the current release.'}}});
-    await tick(()=>voice.sent.some(m=>m.id===92));
-    assert.equal(voice.sent.find(m=>m.id===92).result.success,true);
-    await nextTurn();
+    await tick(()=>queue.calls.length===1);
     assert.equal(queue.calls[0].req.mode,'view');
-    assert.equal(queue.calls[0].req.brief,true);
-    assert.ok(!voice.sent.some(m=>m.method==='thread/realtime/appendSpeech'));
-    // A short report can exceed 600 serialized characters after JSON escaping.
+    assert.ok(!voice.sent.some(m=>m.id===92),'a queue receipt is not a screen answer');
+    assert.ok(JSON.parse((await queue.tools.run('context','')).text).active);
     const facts='The Windows build passed. The Mac build is still running. ' + '"a" '.repeat(100).trim();
     work.resolve({outcome:'task complete',reply:facts});
-    await tick(()=>voice.sent.some(m=>m.method==='thread/realtime/appendSpeech'));
-    const handoffs=voice.sent.filter(m=>m.method==='thread/realtime/appendSpeech');
-    assert.equal(handoffs.length,1);
-    assert.equal(handoffs[0].params.threadId,'ours');
-    assert.ok(handoffs[0].params.text.includes(JSON.stringify(facts)));
+    await tick(()=>voice.sent.some(m=>m.id===92));
+    const reply=voice.sent.find(m=>m.id===92).result;
+    assert.equal(reply.success,true);
+    assert.ok(reply.contentItems[0].text.includes(JSON.stringify(facts)));
+    assert.ok(!voice.sent.some(m=>m.method==='thread/realtime/appendSpeech'));
     assert.match((await queue.tools.run('context','')).text,/Windows build passed/);
-    voice.emit({id:handoffs[0].id,error:{code:-32600,message:'rejected'}});
-    await tick(()=>queue.events.some(event=>event[2]==='task failed'));
-    const context=JSON.parse((await queue.tools.run('context','')).text);
-    assert.equal(context.last.delivery,'failed');
-    assert.match(context.screen,/Windows build passed/);
     assert.equal(queue.calls.length,1);
   } finally { voice.controller.abort(); }
 });
@@ -436,16 +428,16 @@ for (const [app,task] of [
   await voice.answer;
   voice.emit({id:93,method:'item/tool/call',params:{threadId:'ours',tool:'voice_bubble',callId:'look',
     arguments:{mode:'act',task,app}}});
-  await tick(()=>voice.sent.some(m=>m.id===93));
-  assert.ok(voice.sent.find(m=>m.id===93).result.success);
+  await tick(()=>steps.includes('view'));
+  assert.ok(!voice.sent.some(m=>m.id===93));
   assert.equal(steps[0],'view');
   assert.equal(JSON.parse((await tools.run('context','')).text).active.mode,'view');
   work.resolve('The build is waiting for review.');
   for(let i=0;i<250&&!steps.includes('task complete');i++) await new Promise(resolve=>setTimeout(resolve,20));
   assert.deepEqual(steps,['view','reading screen','window','analyzing screen','model','task complete']);
-  const reports=voice.sent.filter(m=>m.method==='thread/realtime/appendSpeech');
-  assert.equal(reports.length,1);
-  assert.match(reports[0].params.text,/waiting for review/);
+  await tick(()=>voice.sent.some(m=>m.id===93));
+  assert.match(voice.sent.find(m=>m.id===93).result.contentItems[0].text,/waiting for review/);
+  assert.ok(!voice.sent.some(m=>m.method==='thread/realtime/appendSpeech'));
   assert.match((await tools.run('context','')).text,/waiting for review/);
 });
 
@@ -489,4 +481,21 @@ test('muting suppresses late spoken status and removes discarded findings',windo
   f.tools.setMuted(false);
   assert.deepEqual(spoken,[]);
   assert.doesNotMatch((await f.tools.run('context','')).text,/discard/);
+});
+
+test('interrupting a voice read settles its tool call and never speaks old results over the next turn',windowsFreefall,async()=>{
+  const work=pending(),spoken=[];
+  const f=queueFixture({settings:freefallSettings,request:()=>work.promise});
+  f.tools.setAppendText(text=>spoken.push(text));
+  f.tools.onUserSpeech({turnId:1,text:'Look at T3',final:true});
+  const read=f.tools.run('brief','Summarize the conversation','T3',{awaitFindings:true});
+  await nextTurn();
+  assert.equal(JSON.parse((await f.tools.run('context','')).text).active.mode,'view');
+  f.tools.onUserSpeech({turnId:2,text:'Actually',final:false});
+  assert.equal((await read).ok,false);
+  work.resolve({outcome:'task complete',reply:'Old answer'});
+  await nextTurn();
+  f.tools.onUserSpeech({turnId:2,text:'Actually, stop speaking',final:true});
+  assert.deepEqual(spoken,[]);
+  f.tools.cancel();
 });

@@ -6,7 +6,7 @@ const {appMatches,validApp}=require('./freefall-execution');
 function spokenApp(name) {
   if (typeof name!=='string')return name;
   const match=/^(?:ti[ -]?tri|tee? three|t[ -]?three|t3)(?: code)?(?: (\(?nightly\)?))?$/i.exec(name.trim());
-  return match ? (match[1]?'T3 Code Nightly':'T3 Code') : name;
+  return match ? (match[1]?'T3 Code (Nightly)':'T3 Code') : name;
 }
 
 // Only a complete leading launch clause is actionable. The installed-app

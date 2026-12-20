@@ -20,6 +20,7 @@ async function query(params,signal) {
 }
 
 async function startApp(app,signal) {
+  app=app?.replace(/ \(Nightly\)$/i,' Nightly');
   if(process.platform!=='win32'||!app?.trim()||!/^[\p{L}\p{N} .'-]+$/u.test(app))return null;
   const roots=[process.env.ProgramFiles,process.env['ProgramFiles(x86)']].filter(Boolean);
   const entries=await query({VB_APP:app,ProgramFilesX86:roots[1]||roots[0]},signal);

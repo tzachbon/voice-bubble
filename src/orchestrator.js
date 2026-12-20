@@ -3,12 +3,14 @@ const {randomUUID}=require('node:crypto');
 const {validApp,appMatches}=require('./freefall-execution');
 
 const {asksForT3}=require('./device');
+const {spokenApp}=require('./voice-turn');
 function inspectionGoal(task, app) {
   if (!validApp(app) || /\b(?:type|draft|write|insert|enter|click|focus|switch|send|submit|select|paste)\b/i.test(task)) return false;
+  app=spokenApp(app);
   const goal = task.replace(/^(?:(?:please|can you|could you|would you)[, ]+)*/i, '');
   const open = /^open (?:or locate )?(?:(?:the|my) )?(.+?)(?: app)?(?: if needed)?(?:, | and | then )(?:then )?(.+)$/i.exec(goal);
-  if (open && !appMatches(open[1],app)) return false;
-  if (asksForT3(task) && !appMatches(app,'T3')) return false;
+  if (open && !appMatches(app,spokenApp(open[1]))) return false;
+  if (asksForT3(task) && !appMatches(app,'T3') && !/^current window$/i.test(app)) return false;
   if (/^(?:list|which|what|show me (?:which|what))\b.*\btabs\b/i.test(goal)) return true;
   if (/^(?:check (?:whether|if)|tell me if|is|are)\b.*\btabs?\b.*\bopen\b/i.test(goal)) return true;
   return /^(?:take a look|look at|look inside|inspect|read|summari[sz]e|describe|tell me what)\b/i.test(open?.[2] || goal);
@@ -63,7 +65,7 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
       hear(event){if(live() && automatic)turn.hear(event);},
       dispatch(input){
         if(!live())return {ok:false,text:'Voice connection ended.'};
-        const brief=input.brief || ((!input.goal || input.goal==='other') && inspectionGoal(input.task,input.app));
+        const brief=input.brief || ((!input.goal || input.goal==='other' || input.goal==='app') && inspectionGoal(input.task,input.app));
         const receipt=turn.dispatch(brief?{...input,brief:true,goal:undefined}:input);
         return brief && receipt.ok ? {...receipt,brief:true} : receipt;
       },
