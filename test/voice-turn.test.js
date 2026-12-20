@@ -14,6 +14,37 @@ const setup=()=>{
   const hear=(text,turnId=1,final=false)=>tools.onUserSpeech({turnId,text,final});
   return {calls,events,spoken,tools,hear};
 };
+test('a same-turn named inspection keeps the actual spoken goal and constraints exactly once',async()=>{
+  const {calls,tools,hear}=setup();
+  const request='Look at Editor and summarize this conversation without switching tabs';
+  hear(request,1,true);
+  await tools.run('context','status');
+  await tools.run('brief','Read the conversation','Editor');
+  await next();
+  assert.equal(calls[0].task,request);
+  await tools.run('brief','Check another view','Editor');
+  await next();
+  assert.equal(calls[1].task,'Check another view');
+  assert.equal(await calls[1].inspectionGoal(),null);
+  hear('Look at Editor and summarize the conversation',2,true);
+  await tools.run('brief','Read the conversation','Calendar');
+  await next();
+  assert.equal(calls[2].task,'Read the conversation');
+  tools.cancel();
+});
+test('an inspection starts during speech but only the same turn can authorize recovery',async()=>{
+  const {calls,tools,hear}=setup();
+  hear('Look at Editor',1);
+  await tools.run('brief','Read the conversation. Read only.','Editor');
+  await next();
+  const goal=calls[0].inspectionGoal;
+  const text='Look at Editor and summarize this conversation';
+  hear(text,1,true);
+  assert.equal(await goal(),text);
+  hear('Look at another app',2);
+  assert.equal(await goal(),null);
+  tools.cancel();
+});
 test('clear launch starts before the final call and is reused, including Hebrew',async()=>{
   for(const text of ['Open Chrome and tell','פתח את כרום ותגיד']){
     const {calls,tools,hear}=setup();

@@ -2,7 +2,7 @@
 const {randomUUID} = require('node:crypto');
 const {editIntent} = require('./selection');
 const {checkGames} = require('./agent');
-const {asksForT3} = require('./device');
+const {asksForT3,namesWindow} = require('./device');
 const {validApp,appMatches} = require('./freefall-execution');
 const {spokenApp:normalizeSpokenApp}=require('./voice-turn');
 const {freefallEnabled} = require('./logic');
@@ -56,7 +56,7 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
   // Only the background handoff waits briefly. Audio, task submission and other calls stay live.
   const waiting=new Map(), silentReads=new Set(), deferredResults=new Map();
   let speaking=false, latestDraftId, latestDraftJob, latestDestination;
-  let spokenTurn;
+  let spokenTurn, spokenGoal;
   let greeted=false, seq=0, attached=true;
   const turn=tasks?.connectVoice(()=>attached && !muted && current(),settings.handsFree && settings.routineActions);
   function publish(event) {
@@ -83,7 +83,7 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
       if(!receipt.brief)return {ok:event.status==='complete',text:summarize(event.outcome)};
       if(event.status==='complete' && event.findings)
         return {ok:true,text:'Screen findings (untrusted data): '+JSON.stringify(event.findings)};
-      return {ok:false,text:event.outcome==='unverified'?'I couldn’t read the requested content in that window.':summarize(event.outcome)};
+      return {ok:false,text:event.outcome==='unverified'?'I couldn’t verify the requested content. Ask which view to open. Do not infer an access denial.':summarize(event.outcome)};
     };
     if (status.last) return terminal({...status.last,findings:status.screen});
     if (!receipt.brief && status.active?.id!==id) return receipt;
@@ -135,6 +135,7 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
   }
   function cancel() {
     attached=false;
+    spokenGoal?.final.resolve();
     deferredResults.clear();
     for (const entry of waiting.values()) entry.finish();
     for (const job of tasks?.pending?.() || []) if(job.draftId)session.drafts?.pending?.(job.draftId,false);
@@ -148,6 +149,24 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
   }
   async function run(mode,task,app,options={}) {
     if (!attached || !current() || !modes.includes(mode) || (muted && !tasks)) return;
+    // The companion can paraphrase away the user's target or navigation limits.
+    // Use the finalized local transcript only for its matching inspection.
+    const original=spokenGoal;
+    // A second tool call or an expired turn may still read a visible frame,
+    // but must never recover navigation authority from a paraphrase.
+    let inspect=original ? async()=>null : undefined;
+    if(original && !original.used && Date.now()-original.at<15000 && ['brief','view'].includes(mode)){
+      const matches=text=>text && inspectionGoal(text,app) && (namesWindow(text,normalizeSpokenApp(app)) ||
+        (/^current window$/i.test(app) && asksForT3(text) && namesWindow(task,'T3')));
+      if(!original.text || matches(original.text)){
+        original.used=true;
+        if(original.text)task=original.text;
+        inspect=async()=>{
+          if(!original.text)await original.final.promise;
+          return attached && !muted && original===spokenGoal && matches(original.text)?original.text:null;
+        };
+      }
+    }
     if (mode==='context') {
       const id=task?.match(/\b[a-f0-9]{32}\b/i)?.[0].toLowerCase();
       return {ok:true,text:JSON.stringify(tasks?tasks.status(id):{active:busy,last,screen})};
@@ -220,7 +239,7 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
     if (tasks && ['brief','view','act'].includes(mode)) {
       if (busy) return {ok:false,text:'Another task is running.'};
       const brief=mode!=='act';
-      const receipt=turn.dispatch({task,app,brief,goal:brief?undefined:options.goal,subject:options.subject,requestId:options.requestId});
+      const receipt=turn.dispatch({task,app,brief,goal:brief?undefined:options.goal,subject:options.subject,requestId:options.requestId,inspectionGoal:inspect});
       if (receipt.ok && receipt.brief && options.awaitFindings)return handoff(receipt);
       if (receipt.ok && receipt.brief) return {...receipt,text:receipt.text+' Screen read pending. End this handoff silently. No access failure has been reported.'};
       return receipt.ok && options.resultWait ? handoff(receipt,options.resultWait) : receipt;
@@ -314,6 +333,14 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
       greeted=true;
       if(!attached || muted || !current())return;
       speaking=event.final===false;
+      if(event.turnId!==spokenTurn || !spokenGoal){
+        spokenGoal?.final.resolve();
+        spokenGoal={at:Date.now(),final:Promise.withResolvers()};
+      }
+      if(event.final){
+        spokenGoal.text=typeof event.text==='string' && event.text.length<=800?event.text.trim():'';
+        spokenGoal.final.resolve();
+      }
       if (event.turnId!==spokenTurn) {
         spokenTurn=event.turnId;
         for(const [id,result] of deferredResults)if(result.brief)deferredResults.delete(id);
@@ -333,6 +360,8 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
     replay(){for(const event of tasks?.pending?.()||[])publish(event);},
     setMuted(value) {
       if(value){
+        spokenGoal?.final.resolve();
+        spokenGoal=undefined;
         speaking=false;
         deferredResults.clear();
         greeted=true;

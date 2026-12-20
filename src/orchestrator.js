@@ -150,7 +150,7 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
               Object.assign(job,{app,goal,subject});
             }
             const {app,goal,subject}=job;
-            const result=await lane.request(lane.token,{id,mode,task,app,goal,subject,brief,delegated:true,detailed:true,...(job.draftId && {draftId:job.draftId,...(job.after && {launchAttempted:true})}),...(job.early && {early:true})});
+            const result=await lane.request(lane.token,{id,mode,task,app,goal,subject,brief,delegated:true,detailed:true,...(job.inspectionGoal && {inspectionGoal:job.inspectionGoal}),...(job.draftId && {draftId:job.draftId,...(job.after && {launchAttempted:true})}),...(job.early && {early:true})});
             if (!job.stopped && current() && !closed) {
               outcome=outcomeFor(job,result);
               if (brief && outcome==='task complete' && typeof result.reply==='string')
@@ -192,7 +192,7 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
         ![...active.values()].some(j=>j.id===input.after)) return {ok:false,text:'The preceding task is no longer available.'};
     if (waiting.length>=8) return {ok:false,text:'The task queue is full. No action taken.'};
     const id=randomUUID().replaceAll('-','');
-    const job={id,task,app,goal,subject,brief,raw,draftId:input.draftId,early:input.early,after:input.after,mode:brief?'view':'act',lane:brief && read || worker,
+    const job={id,task,app,goal,subject,brief,raw,inspectionGoal:brief && input.inspectionGoal,draftId:input.draftId,early:input.early,after:input.after,mode:brief?'view':'act',lane:brief && read || worker,
       status:'queued',created:Date.now()};
     if (brief) screen=null;
     // A spoken correction retains the active request's place ahead of unrelated work.

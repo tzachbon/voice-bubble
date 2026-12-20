@@ -55,7 +55,7 @@ test('named conversation uses one bound window and delivers findings through voi
   }
 });
 
-async function minimizedRead({takeover,changed,failed,abort,screenOnly,implicit,focusLost,uncertain,noClock,workerFails,foreignFocus,reused,request=task}={}){
+async function minimizedRead({takeover,changed,failed,abort,screenOnly,implicit,focusLost,uncertain,noClock,workerFails,foreignFocus,reused,request=task,inspectionGoal}={}){
   const actions=[],settings={voice:'codex',computer:true,freefallProvider:'9router',handsFree:true,routineActions:!screenOnly,allowDuringGames:true};
   const row={...t3,minimized:true,is_focused:false};
   let input=12, verified=false;
@@ -90,7 +90,7 @@ async function minimizedRead({takeover,changed,failed,abort,screenOnly,implicit,
         askFreefall:async()=>{actions.push('provider');return answer;}},
     });
   const result=await agent.request(agent.token,{id:'b'.repeat(32),mode:'view',delegated:true,brief:true,detailed:true,
-    task:implicit?'Give a status update':request,app:implicit?'Current window':'T3 Code (Nightly)'});
+    task:implicit?'Give a status update':request,app:implicit?'Current window':'T3 Code (Nightly)',inspectionGoal});
   // A failed worker leaves the voice session open. No detached capture may change focus.
   if(workerFails)await new Promise(resolve=>setImmediate(resolve));
   agent.end();
@@ -133,7 +133,8 @@ test('a repeated question or unreadable conversation never becomes a summary',wi
 });
 
 test('temporary restore needs explicit scope, an input clock and a functioning worker',win,async()=>{
-  for(const opts of [{noClock:true},{workerFails:true},{request:'Summarize the conversation'},
+  for(const opts of [{inspectionGoal:async()=>null},{inspectionGoal:async()=>task+' in background only'},
+      {noClock:true},{workerFails:true},{request:'Summarize the conversation'},
       {request:'Look at T3 without restoring it'},{request:'Read T3 without bringing it forward'}]){
     const {actions}=await minimizedRead(opts);
     await new Promise(resolve=>setImmediate(resolve));

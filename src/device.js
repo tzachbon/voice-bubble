@@ -186,7 +186,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
     });
     return choice.response === 1 && !signal.aborted && current();
   };
-  async function captureNamedWindow(signal,name,restoreAllowed) {
+  async function captureNamedWindow(signal,name,restoreAllowed,scope) {
     const control=command || desktop(binary,signal,guard);
     async function resolve(run=control) {
       const matches=(await run(['list-windows'])).filter(w=>safeWindow(w,name));
@@ -197,6 +197,9 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
       return win;
     }
     const before=await resolve();
+    if(scope?.window && (!sameWindow(scope.window,before)||scope.window.title!==before.title))throw Error('Window changed');
+    if(scope)scope.window=before;
+    scope?.navigation?.prepare(before);
     function check(win,minimized) {
       if(!sameWindow(before,win) || before.title!==win.title || win.minimized!==minimized)throw Error('Window changed');
     }
@@ -222,6 +225,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         if(!Number.isInteger(warm?.input) || warm.input<0)throw Error('Desktop unavailable');
         await control(['restore','--headed','--window-id',before.id],undefined,async()=>{
           check(await resolve(),true);
+          if(!await scope?.navigation?.permitted())throw Error('Window changed');
           initial=await clock.stamp();
           authorized();
           if(initial?.input!==warm.input || !initial.foreground || initial.foreground===hwnd)throw Error('Window changed');
@@ -249,7 +253,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
       }
     }
     authorized();
-    if(before.minimized && !restoreAllowed)throw Error('No such window');
+    if(before.minimized && (!restoreAllowed || !await scope?.navigation?.permitted()))throw Error('No such window');
     const shot=before.minimized ? await withRestore(signal,temporaryRestore) : await capture();
     authorized();
     const pixels=Buffer.from(shot.data,'base64');
@@ -263,11 +267,11 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
       return jpeg;
     } finally {pixels.fill(0);}
   }
-  async function screenshot(signal, name = targetApp, selectedDisplay = display, restoreAllowed = false) {
+  async function screenshot(signal, name = targetApp, selectedDisplay = display, restoreAllowed = false, scope) {
     await guard(signal);
     signal.throwIfAborted();
     if (!current()) throw Error('Session ended');
-    if(name && process.platform==='win32' && !appWindow)return captureNamedWindow(signal,name,restoreAllowed);
+    if(name && process.platform==='win32' && !appWindow)return captureNamedWindow(signal,name,restoreAllowed,scope);
     const resolve=appWindow || findAppWindow;
     const identity = name && await resolve(signal,name);
     if (name && !identity) throw Error('No such window');
@@ -281,12 +285,9 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
     if (!current() || !source || source.thumbnail.isEmpty()) throw Error('No display');
     return source.thumbnail.toJPEG(83);
   }
-  async function viewScreenshot(signal, req) {
+  async function viewScreenshot(signal, req, scope) {
     if (targetApp) {
-      const named = routine && useFreefall(req) &&
-        !/\b(?:without|do not|don['’]t|never|keep .*minimi[sz]ed|stay minimi[sz]ed|background only)\b/i.test(req.task) &&
-        namesWindow(req.task,targetApp);
-      return screenshot(signal, targetApp, display, named);
+      return screenshot(signal, targetApp, display, !!scope?.navigation, scope);
     }
     if (screenContext) {
       await guard(signal);
@@ -465,11 +466,19 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
           // Start the worker while capturing. Only a verified image reaches the model.
           const operation=new AbortController();
           const readSignal=AbortSignal.any([signal,operation.signal]);
-          const capture = viewScreenshot(readSignal, req);
+          const scope={};
+          const navigation=scope.navigation=routine && targetApp && namesWindow(req.task,targetApp)
+            ? require('./inspection').inspection({name:targetApp,task:req.task,original:req.inspectionGoal,scope,signal:readSignal,
+                run:command || desktop(binary,readSignal,guard),allowed:stillAllowed,exclusive:withRestore,progress}) : null;
+          const capture = viewScreenshot(readSignal, req, scope);
+          let previous;
           const worker = async()=>dependencies.runFreefall({
-            id:req.id, task:req.task, signal:readSignal, brief:true,
+            id:req.id, task:req.task, signal:readSignal, brief:true, navigation,
             ask:async messages => {
-              const image = await capture;
+              const image = await (previous ? viewScreenshot(readSignal,req,scope) : capture);
+              if(previous?.equals(image))throw Error('Unverified');
+              previous=image;
+              if(await navigation?.obstructed())return '[unreadable] Settings covers the requested conversation.';
               progress('analyzing screen');
               const user = messages.at(-1);
               user.content = [{type:'text',text:req.task},
@@ -605,4 +614,4 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
   });
 }
 
-module.exports = { provider, readKey, deviceSession, localAgent, asksForT3 };
+module.exports = { provider, readKey, deviceSession, localAgent, asksForT3, namesWindow };

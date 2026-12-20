@@ -42,7 +42,7 @@ function validateMessages(messages) {
   });
 }
 
-async function runFreefall({id, task, signal = AbortSignal.timeout(150000), ask, observe, execute, onProgress, brief=false}) {
+async function runFreefall({id, task, signal = AbortSignal.timeout(150000), ask, observe, execute, onProgress, brief=false, navigation}) {
   if (process.platform !== 'win32') throw Error('Freefall unavailable');
   if (!/^[a-zA-Z0-9._:-]{1,128}$/.test(id) || !task?.trim() || task.length > 12000) throw Error('Invalid text');
   signal.throwIfAborted();
@@ -65,8 +65,8 @@ async function runFreefall({id, task, signal = AbortSignal.timeout(150000), ask,
   }
 
   async function work() {
-    write({type:'start', task, observation, brief});
-    let findings;
+    write({type:'start', task, observation, brief, recover:!!navigation});
+    let findings, routes, frames=0;
     let seq = 0;
     for await (const msg of packets(child.stdout)) {
       signal.throwIfAborted();
@@ -76,19 +76,33 @@ async function runFreefall({id, task, signal = AbortSignal.timeout(150000), ask,
         continue;
       }
       if (brief && msg.type === 'findings' && findings && msg.text === findings) return {findings};
-      if (brief && (seq || msg.type !== 'provider_request')) throw Error('Unverified');
+      if (brief && !['provider_request','routes','navigate'].includes(msg.type)) throw Error('Unverified');
       if (msg.type === 'error' || msg.type === 'result') {
         if (!brief && observation.controls.every(c=>c.role==='tab') && msg.code==='unverified_completion') throw Error('No tabs');
         throw Error('Freefall refused an unverified action');
       }
       if (msg.requestId !== ++seq || seq > 36) throw Error('Invalid response');
       let result;
-      if (msg.type === 'provider_request') {
+      if (brief && msg.type==='routes'){
+        if(!navigation || !/^\[unreadable\]/i.test(findings) || routes || frames>=3)throw Error('Unverified');
+        routes=await navigation.observe();
+        result={routes};
+      } else if(brief && msg.type==='navigate'){
+        if(!routes?.some(route=>route.id===msg.route))throw Error('Unverified');
+        routes=null;
+        findings=null;
+        await navigation.navigate(msg.route);
+        result={observed:false};
+      } else if (msg.type === 'provider_request') {
+        if(brief && (findings || ++frames>3))throw Error('Unverified');
         const messages = validateMessages(msg.messages);
         let text;
         try {
           text = !brief && observation.press ? 'press #'+observation.press : await ask(messages);
-        } catch { throw Error('Freefall unavailable'); }
+        } catch(error) {
+          if(brief && ['Window changed','Unverified','No such window','No display'].includes(error.message))throw error;
+          throw Error('Freefall unavailable');
+        }
         if (typeof text !== 'string' || !text.trim() || text.length > 8000) throw Error('Invalid response');
         if (brief) {
           findings = text.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/gu,' ').trim().slice(0,480);

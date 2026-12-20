@@ -173,7 +173,8 @@ class BridgeProvider:
     supports_images = False
     supports_audio_in = False
 
-    def __init__(self, bridge: Bridge, observation, question):
+    def __init__(self, bridge: Bridge, observation, question, recover=False):
+        self.recover = recover
         self.question = question
         self.findings = None
         self.bridge = bridge
@@ -183,11 +184,21 @@ class BridgeProvider:
         from freefall.providers.base import ProviderError
 
         if self.question:
-            # Main attaches the one approved image. Never parse screen findings as actions.
-            evidence = [{"role": "user", "content": self.question}]
-            response = await self.bridge.request("provider_request", {"messages": evidence})
-            # Freefall normalizes smart quotes in commands. Keep findings as data.
-            self.findings = response["text"]
+            # Freefall owns the goal across observations. Text from the screen
+            # can report a blocker, never nominate a command or a target.
+            for frame in range(3):
+                evidence = [{"role": "user", "content": self.question}]
+                response = await self.bridge.request("provider_request", {"messages": evidence})
+                self.findings = response["text"]
+                if not self.recover or not self.findings.lower().startswith("[unreadable]") or frame == 2:
+                    break
+                options = (await self.bridge.request("routes", {}))["routes"]
+                tabs = [r for r in options if r["kind"] == "tab"]
+                choices = tabs or [r for r in options if r["kind"] == "return"]
+                if len(choices) != 1:
+                    break
+                self.findings = None
+                await self.bridge.request("navigate", {"route": choices[0]["id"]})
             yield 'done "inspected"'
             return
 
@@ -336,7 +347,7 @@ async def run_worker(start: dict) -> None:
     elements.put(table)
     executor = BridgeExecutor(bridge, ring, elements, clock, killswitch)
     executor.observation = observation
-    provider = BridgeProvider(bridge, lambda: executor.observation, task if brief else None)
+    provider = BridgeProvider(bridge, lambda: executor.observation, task if brief else None, start.get("recover") is True)
     brain = Brain(
         provider=provider,
         decider=None,
