@@ -124,7 +124,7 @@ test('a launch reports verified or blocked once even when the voice model has st
     await next();await next();
     assert.equal(spoken.length,1);
     assert.equal(spoken[0][1],true);
-    assert.match(spoken[0][0],outcome==='control verified'?/app is open/:/couldn.t find/i);
+    assert.match(spoken[0][0],outcome==='control verified'?/Studio is open/:/couldn.t find/i);
     assert.equal(events.at(-1)[3].launch,true);
     tools.cancel();
   }

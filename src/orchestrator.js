@@ -2,6 +2,22 @@
 const {randomUUID}=require('node:crypto');
 const {validApp,appMatches}=require('./freefall-execution');
 
+const {asksForT3}=require('./device');
+function inspectionGoal(task, app) {
+  if (!validApp(app) || /\b(?:type|draft|write|insert|enter|click|focus|switch|send|submit|select|paste)\b/i.test(task)) return false;
+  const goal = task.replace(/^(?:(?:please|can you|could you|would you)[, ]+)*/i, '');
+  const open = /^open (?:or locate )?(?:(?:the|my) )?(.+?)(?: app)?(?: if needed)?(?:, | and | then )(?:then )?(.+)$/i.exec(goal);
+  if (open && !appMatches(open[1],app)) return false;
+  if (asksForT3(task) && !appMatches(app,'T3')) return false;
+  if (/^(?:list|which|what|show me (?:which|what))\b.*\btabs\b/i.test(goal)) return true;
+  if (/^(?:check (?:whether|if)|tell me if|is|are)\b.*\btabs?\b.*\bopen\b/i.test(goal)) return true;
+  return /^(?:take a look|look at|look inside|inspect|read|summari[sz]e|describe|tell me what)\b/i.test(open?.[2] || goal);
+}
+
+const phases=new Set(['finding window','searching start','restoring window','launch dispatch',
+  'reading controls','reading tabs','reading screen','analyzing screen','planning action','using control',
+  'entering text','checking result','saving note','drafting in T3']);
+
 const verifiedOutcomes = new Set(['task complete','text verified','control verified','note saved','playing verified','pause verified']);
 const knownOutcomes = new Set([
   ...verifiedOutcomes,'cancelled','partial','unknown','unverified','draft retained','task failed',
@@ -25,11 +41,36 @@ function outcomeFor(job,result) {
 }
 
 // One writer, with a separate worker for independent observations. No model sits in the scheduler.
-function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{},describe}) {
+function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{},describe,onProgress=()=>{}}) {
   const active=new Map(), waiting=[], finished=new Map(), requests=new Map(), listeners=new Set();
   let last=null,screen=null,closed=false;
   const answers=new Map();
-  const info=({id,mode,status})=>({id,mode,status});
+  const info=({id,mode,status,phase,goal})=>({id,mode,status,...(status==='active'&&phase&&{phase,goal})});
+  function progress(id,phase) {
+    if (closed || !current() || !phases.has(phase)) return;
+    const job=[...active.values()].find(j=>j.id===id && j.started && !j.stopped);
+    if (!job || job.phase===phase) return;
+    job.phase=phase;
+    try { onProgress(id,phase); } catch { /* A detached bar cannot interrupt a worker. */ }
+  }
+  const turn=require('./voice-turn').voiceTurn({submit,status,cancel},metric);
+  let connection;
+  function connectVoice(allowed,automatic) {
+    const key=connection=Symbol();
+    turn.reconnect();
+    const live=()=>connection===key && !closed && current() && allowed();
+    return {
+      hear(event){if(live() && automatic)turn.hear(event);},
+      dispatch(input){
+        if(!live())return {ok:false,text:'Voice connection ended.'};
+        const brief=input.brief || ((!input.goal || input.goal==='other') && inspectionGoal(input.task,input.app));
+        const receipt=turn.dispatch(brief?{...input,brief:true,goal:undefined}:input);
+        return brief && receipt.ok ? {...receipt,brief:true} : receipt;
+      },
+      obsolete:turn.obsolete,
+      stop(){if(connection===key)turn.stop();},
+    };
+  }
   function emit(event) {
     for (const fn of listeners) { try { fn(event); } catch { /* UI detachment cannot stop work. */ } }
   }
@@ -46,7 +87,8 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
     if (findings) answers.set(job.id,findings);
     if (findings) screen={id:job.id,text:findings};
     metric('goal finished',Date.now()-job.created);
-    emit({...last,brief:job.brief,findings,goal:job.goal,draftId:job.draftId,early:job.early});
+    const spokenApp=job.goal==='app' && /^[\p{L}\p{N}][\p{L}\p{N} .'’-]{0,62}$/u.test(job.app) ? job.app : undefined;
+    emit({...last,brief:job.brief,findings,goal:job.goal,spokenApp,draftId:job.draftId,early:job.early});
   }
   function pump() {
     if (closed || !current()) return;
@@ -132,7 +174,10 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
     const job={id,task,app,goal,subject,brief,raw,draftId:input.draftId,early:input.early,after:input.after,mode:brief?'view':'act',lane:brief && read || worker,
       status:'queued',created:Date.now()};
     if (brief) screen=null;
-    waiting.push(job);
+    // A spoken correction retains the active request's place ahead of unrelated work.
+    const previous=active.get(job.lane);
+    if (previous?.stopped && previous.id===input.replaces) waiting.unshift(job);
+    else waiting.push(job);
     pump();
     if (job.status==='queued') emit({...info(job),draftId:job.draftId,early:job.early,goal:job.goal});
     const receipt={ok:true,id,text:'Desktop task '+(job.status==='active'?'started':'queued')+'. ID: '+id+'. Return now. Results will arrive automatically.'};
@@ -193,7 +238,7 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
     const item=finished.get(id);
     if (item) item.delivery='failed';
   }
-  return {submit,status,cancel,update,close,deliveryFailed,
+  return {submit,status,cancel,update,close,deliveryFailed,connectVoice,progress,
     suspendSensitive(){
       for (const job of [...waiting,...active.values()]) {
         if (job.brief || job.draftId || job.early) cancel(job.id);
@@ -203,4 +248,4 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
     pending(){return [...active.values(),...waiting].map(j=>({...info(j),draftId:j.draftId,early:j.early,goal:j.goal}));},
     listen(fn){listeners.add(fn);return ()=>listeners.delete(fn);}};
 }
-module.exports={orchestrator,goals,outcomeFor};
+module.exports={orchestrator,goals,outcomeFor,inspectionGoal};

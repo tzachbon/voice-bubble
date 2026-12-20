@@ -258,7 +258,7 @@ test('conversation: a draft without a destination is saved for copying and never
   const tools=codexTools({drafts,cancel(){}},
     {voice:'codex',computer:true,handsFree:true,routineActions:true,freefallProvider:'9router'},
     ()=>true,()=>{},async()=>false,
-    {listen:()=>()=>{},submit:args=>{writes.push(args);return {ok:false,text:'No target'};}});
+    require('../src/orchestrator').orchestrator({worker:{request:async(_,args)=>{writes.push(args);return {outcome:'no action'};}}}));
   const f=fixture(tools);
   t.after(()=>{f.controller.abort();tools.cancel();});
   f.begin();f.notify();f.reply(5,{});await f.answer;

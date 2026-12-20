@@ -19,8 +19,8 @@ function launchTarget(text, final) {
   if(validApp(app))return {app,corrected:parts.length>1};
 }
 
-function voiceTurn(queue,enabled,metric=()=>{}) {
-  let turn,launch,prior,toolFirst,corrected;
+function voiceTurn(queue,metric=()=>{}) {
+  let turn,launch,prior,toolFirst,corrected,reconnectedLaunch;
   const obsolete=new Set();
   function retire(id) {
     if (!id)return;
@@ -28,7 +28,6 @@ function voiceTurn(queue,enabled,metric=()=>{}) {
     queue.cancel(id);
   }
   function hear({text,turnId,final}) {
-    if(!enabled())return;
     if(turn!==turnId){
       turn=turnId; prior=launch; launch=null;corrected=false;
       if(toolFirst){launch=toolFirst;toolFirst=null;}
@@ -36,25 +35,27 @@ function voiceTurn(queue,enabled,metric=()=>{}) {
     const correction=/^(?:actually|i meant|בעצם)[, ]+/iu.exec(text.trim());
     const target=correction && prior ? launchTarget('Open '+text.trim().slice(correction[0].length),final) : launchTarget(text,final);
     if (!target)return;
+    if(reconnectedLaunch && appMatches(reconnectedLaunch.app,target.app))reconnectedLaunch=null;
     if (launch && appMatches(launch.app,target.app))return;
     if (launch && !target.corrected && !correction)return;
     const old=launch || (correction && prior);
     if(old){retire(old.receipt.id);retire(old.follow);prior=old;corrected=true;}
     const {app}=target;
     metric('launch intent');
-    const receipt=queue.submit({app,task:'Open '+app,goal:'app',early:true,requestId:randomUUID()});
+    const receipt=queue.submit({app,task:'Open '+app,goal:'app',early:true,replaces:old?.receipt.id,requestId:randomUUID()});
     if(receipt.ok)launch={app,receipt};
   }
   function dispatch(input) {
     if (corrected && launch && prior && appMatches(prior.app,input.app) && !appMatches(launch.app,input.app))
       return {ok:false,text:'The caller corrected the target. Ignore the previous app.'};
+    const previous=[launch,reconnectedLaunch].find(item=>item && appMatches(item.app,input.app));
+    if(input.goal==='app' && previous){
+      const state=queue.status(previous.receipt.id);
+      if(state.active || state.queued.length)return previous.receipt;
+      return state.last?.status==='complete'?{...previous.receipt,text:'The requested app was verified. No second launch needed.'}
+        :{ok:false,text:'The earlier launch was not verified. Do not retry automatically.'};
+    }
     if(launch && (appMatches(launch.app,input.app)||input.brief&&/^current window$/i.test(input.app))){
-      if(input.goal==='app'){
-        const state=queue.status(launch.receipt.id).last;
-        if(!state)return launch.receipt;
-        return state.status==='complete'?{...launch.receipt,text:'The requested app is open. No second launch needed.'}
-          :{ok:false,text:'The earlier launch was not verified. Do not retry automatically.'};
-      }
       input.after=launch.receipt.id;
       if (input.brief && /^current window$/i.test(input.app)) input.app=launch.app;
     }
@@ -66,6 +67,9 @@ function voiceTurn(queue,enabled,metric=()=>{}) {
     }
     return receipt;
   }
-  return {hear,dispatch,obsolete,stop(){if(launch)retire(launch.receipt.id);launch=prior=toolFirst=null;}};
+  // A replacement voice connection starts its turn numbers over. A late
+  // tool can still refer to the desktop launch accepted before reconnect.
+  function reconnect(){reconnectedLaunch=launch || reconnectedLaunch;turn=undefined;toolFirst=null;}
+  return {hear,dispatch,obsolete,reconnect,stop(){if(launch)retire(launch.receipt.id);launch=prior=toolFirst=null;}};
 }
 module.exports={voiceTurn,launchTarget};

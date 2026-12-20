@@ -306,11 +306,12 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
     if (settings.voice==='codex') screenContext=require('./screen-context').createScreenContext(
       require('electron'),bubble,runtimeSettings,()=>authorized() && !!device?.codex && !device.muted);
     const lane=()=>localAgent(require('electron'),bubble,runtimeSettings,authorized,{
-      plan:chatAccount,reports,drafts,browserContext,screenContext,onProgress:(_,id,phase)=>{
-        if (authorized() && device) sender.send('bubble:progress',device.token,id,phase);
-      },
+      plan:chatAccount,reports,drafts,browserContext,screenContext,onProgress:(_,id,phase)=>runtime.progress(id,phase),
     });
     const runtime=require('./orchestrator').orchestrator({worker:lane(),read:lane(),current:authorized,
+      onProgress:(id,phase)=>{
+        if (authorized() && device) sender.send('bubble:progress',device.token,id,phase);
+      },
       describe:async(task,signal)=>{
         const {askFreefall}=require('./freefall-provider');
         const answer=await askFreefall({settings:runtimeSettings,chatAccount,safeStorage:require('electron').safeStorage,

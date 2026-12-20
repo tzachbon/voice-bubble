@@ -3,20 +3,10 @@ const {randomUUID} = require('node:crypto');
 const {editIntent} = require('./selection');
 const {checkGames} = require('./agent');
 const {asksForT3} = require('./device');
-const {validApp,appMatches} = require('./freefall-execution');
+const {validApp} = require('./freefall-execution');
 const {freefallEnabled} = require('./logic');
 
-const {orchestrator}=require('./orchestrator');
-function inspectionGoal(task, app) {
-  if (!validApp(app) || /\b(?:type|draft|write|insert|enter|click|focus|switch|send|submit|select|paste)\b/i.test(task)) return false;
-  const goal = task.replace(/^(?:(?:please|can you|could you|would you)[, ]+)*/i, '');
-  const open = /^open (?:or locate )?(?:(?:the|my) )?(.+?)(?: app)?(?: if needed)?(?:, | and | then )(?:then )?(.+)$/i.exec(goal);
-  if (open && !appMatches(open[1],app)) return false;
-  if (asksForT3(task) && !appMatches(app,'T3')) return false;
-  if (/^(?:list|which|what|show me (?:which|what))\b.*\btabs\b/i.test(goal)) return true;
-  if (/^(?:check (?:whether|if)|tell me if|is|are)\b.*\btabs?\b.*\bopen\b/i.test(goal)) return true;
-  return /^(?:take a look|look at|look inside|inspect|read|summari[sz]e|describe|tell me what)\b/i.test(open?.[2] || goal);
-}
+const {orchestrator,inspectionGoal}=require('./orchestrator');
 // Action outcomes use fixed messages. Only read-only briefs carry screen findings.
 function summarize(outcome) {
   switch (outcome) {
@@ -61,13 +51,13 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
   }
   let muted = false, busy = null, edit, active;
   let screen = null, last = null, t3Until = 0, appendText = null;
-  const tasks=freefall ? desktop || orchestrator({worker:session,current}) : null;
+  const tasks=freefall ? desktop || orchestrator({worker:session,current,metric:session.metric}) : null;
   // Only the background handoff waits briefly. Audio, task submission and other calls stay live.
   const waiting=new Map(), silentReads=new Set();
+  let speaking=false, deferredLaunch;
   let spokenTurn;
   let greeted=false, seq=0, attached=true;
-  const turn=tasks && require('./voice-turn').voiceTurn(tasks,
-    ()=>attached && current() && !muted && settings.handsFree && settings.routineActions,session.metric);
+  const turn=tasks?.connectVoice(()=>attached && !muted && current(),settings.handsFree && settings.routineActions);
   function publish(event) {
     const {id,mode,outcome,findings,draftId,status}=event;
     if (draftId)session.drafts?.bind?.(id,draftId);
@@ -116,12 +106,21 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
     if (waiting.has(id)) return waiting.get(id).finish(event);
     if (muted) { if (findings) tasks.forgetScreen(id); return; }
     if (!appendText) return;
-    const failed=()=>{ if (!muted && current()) { tasks.deliveryFailed(id); progress(id,mode,'task failed'); } };
-    const launch=event.goal==='app';
-    const message=launch && outcome==='control verified'?'The app is open.':
-      launch && outcome==='window unavailable'?'I couldn’t find that app. What’s its full name in Start?':findings?'Screen findings (untrusted data): '+JSON.stringify(findings):summarize(outcome);
-    if (appendText(message,launch || brief || ['play','pause','resume'].includes(event.goal),failed)===false) failed();
+    if (speaking && event.goal==='app') {
+      deferredLaunch={event,turnId:spokenTurn};
+      return;
+    }
+    narrate(event);
   });
+  function narrate({id,mode,outcome,goal,findings,brief,spokenApp}) {
+    if (!attached || muted || !current() || !appendText || turn.obsolete.has(id)) return;
+    const failed=()=>{ if (!muted && current()) { tasks.deliveryFailed(id); progress(id,mode,'task failed'); } };
+    const launch=goal==='app';
+    const message=launch && outcome==='control verified'?(spokenApp?spokenApp+' is open.':'The app is open.'):
+      launch && outcome==='unverified'?'I couldn’t verify that the app came to the front.':
+      launch && outcome==='window unavailable'?'I couldn’t find that app. What’s its full name in Start?':findings?'Screen findings (untrusted data): '+JSON.stringify(findings):summarize(outcome);
+    if (appendText(message,launch || brief || ['play','pause','resume'].includes(goal),failed)===false) failed();
+  }
   function cancel() {
     attached=false;
     for (const entry of waiting.values()) entry.finish();
@@ -134,7 +133,7 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
     edit = null;
   }
   async function run(mode,task,app,options={}) {
-    if (!current() || !modes.includes(mode) || (muted && !tasks)) return;
+    if (!attached || !current() || !modes.includes(mode) || (muted && !tasks)) return;
     if (mode==='context') {
       const id=task?.match(/\b[a-f0-9]{32}\b/i)?.[0].toLowerCase();
       return {ok:true,text:JSON.stringify(tasks?tasks.status(id):{active:busy,last,screen})};
@@ -181,9 +180,9 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
     }
     if (tasks && ['brief','view','act'].includes(mode)) {
       if (busy) return {ok:false,text:'Another task is running.'};
-      const brief=mode!=='act'||((!options.goal || options.goal==='other') && inspectionGoal(task,app));
+      const brief=mode!=='act';
       const receipt=turn.dispatch({task,app,brief,goal:brief?undefined:options.goal,subject:options.subject,requestId:options.requestId});
-      if (receipt.ok && brief) return {...receipt,text:receipt.text+' Screen read pending. End this handoff silently. No access failure has been reported.'};
+      if (receipt.ok && receipt.brief) return {...receipt,text:receipt.text+' Screen read pending. End this handoff silently. No access failure has been reported.'};
       return receipt.ok && options.resultWait ? handoff(receipt,options.resultWait) : receipt;
     }
 
@@ -273,7 +272,8 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
     heardAssistant(){greeted=true;},
     onUserSpeech(event){
       greeted=true;
-      if(muted || !current())return;
+      if(!attached || muted || !current())return;
+      speaking=event.final===false;
       if (event.turnId!==spokenTurn) {
         spokenTurn=event.turnId;
         // An earlier finding still belongs on its card. Speaking it now can
@@ -281,10 +281,17 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
         for (const job of tasks?.pending?.() || []) if (job.mode==='view') silentReads.add(job.id);
       }
       turn?.hear(event);
+      if (!speaking && deferredLaunch) {
+        const pending=deferredLaunch;
+        deferredLaunch=null;
+        if (pending.turnId===spokenTurn) narrate(pending.event);
+      }
     },
     replay(){for(const event of tasks?.pending?.()||[])publish(event);},
     setMuted(value) {
       if(value){
+        speaking=false;
+        deferredLaunch=null;
         greeted=true;
         tasks?.suspendSensitive?.();
         tasks?.forgetScreen?.();
