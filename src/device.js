@@ -231,6 +231,11 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
         const dependencies = freefallOverrides || {...require('./freefall-provider'),
           runFreefall:availableTools.includes('freefall')?require('./freefall-bridge').runFreefall:portable};
         const configuration = freefallConfiguration();
+        if (process.platform==='win32' && delegated && req.draftId && req.goal==='draft' &&
+            /^notepad(?:\.exe)?$/i.test(req.app) && /^draft in (?:the )?empty editor$/i.test(req.task)) {
+          approvedFreefall={id:req.id,provider:settings.freefallProvider,configuration,dependencies,note:true};
+          return routine || confirm('Save a new Notepad draft?', 'Create a new text file in Voice Bubble’s Drafts folder and open it in Notepad.', 'Save draft',signal,false,true);
+        }
         if (req.early) {
           if (!routine || !delegated || req.goal!=='app' || req.draftId) throw Error('Tool unavailable');
           approvedFreefall = { id:req.id, provider:settings.freefallProvider, configuration, dependencies };
@@ -325,6 +330,16 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
             checkAccess:guard, current:stillAllowed,
           });
         }
+        if (approved.note) {
+          await guard(signal);
+          if (!stillAllowed() || !require('./freefall-execution').validDraft(draftBody)) throw Error('Invalid text');
+          const control=command || desktop(binary,signal,guard);
+          progress('saving note');
+          return writeNote(path.join(app.getPath('userData'),'Drafts'),draftBody,signal,async()=>{
+            if(!stillAllowed())throw Error('Session ended');
+            return control(['list-windows']);
+          });
+        }
         if (approved.media) {
           return require('./playback').playback(readSite?.(req.task,signal),req,async()=>{
             await guard(signal);
@@ -409,7 +424,7 @@ function localAgent(electron, win, settings, current, { plan: chatAccount, repor
           tabs: tabReader, progress,
           site,
           app: target,
-          draftBody,
+          draftBody, launchAttempted:req.launchAttempted,
           task,
           signal,
           command: control,

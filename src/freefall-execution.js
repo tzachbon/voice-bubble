@@ -21,7 +21,7 @@ function validApp(value) {
 }
 
 function appMatches(actual, requested) {
-  const canonical=name=>appName(name).replace(/^google chrome$/,'chrome').replace(/^microsoft edge$|^msedge$/,'edge');
+  const canonical=name=>appName(name).replace(/^t3 code \(nightly\)$/,'t3 code nightly').replace(/^google chrome$/,'chrome').replace(/^microsoft edge$|^msedge$/,'edge');
   return canonical(actual) === canonical(requested) || (t3App.test(appName(actual)) && t3App.test(appName(requested)));
 }
 
@@ -226,7 +226,7 @@ function structuredDraftTask(task) {
   return name ? `Switch to ${name} and type "draft" into Message ${name}` : null;
 }
 
-function createFreefallExecution({ app, task, draftBody, signal, command, tabs, site, progress = () => {}, resolveApp = registeredApp, checkAccess = async () => {}, current = () => true }) {
+function createFreefallExecution({ app, task, draftBody, launchAttempted = false, signal, command, tabs, site, progress = () => {}, resolveApp = registeredApp, checkAccess = async () => {}, current = () => true }) {
   if (!validApp(app) || typeof command !== 'function') throw Error('No such window');
   const structuredDraft = draftBody !== undefined;
   if (structuredDraft && !validDraft(draftBody)) throw Error('Invalid text');
@@ -264,7 +264,8 @@ function createFreefallExecution({ app, task, draftBody, signal, command, tabs, 
 
   async function resolveLaunch() {
     const entry=await resolveApp(app,signal);
-    if (entry || resolveApp!==registeredApp || process.platform!=='win32' || opening()!=='only') return entry;
+    if (entry || resolveApp!==registeredApp || process.platform!=='win32') return entry;
+    if (opening()!=='only' && (!structuredDraft || launchAttempted)) return entry;
     progress('searching start');
     return require('./windows-start').startApp(app,signal);
   }
@@ -341,7 +342,7 @@ function createFreefallExecution({ app, task, draftBody, signal, command, tabs, 
 
   // Bind the complete target label before planning and on each fresh read.
   // Quoted names are literal. Never let the planner choose a substring.
-  const isT3 = t3App.test(appName(app));
+  const isT3 = t3App.test(appName(app)) || /^t3 code nightly$/i.test(app);
   const focus = /^(?:please\s+)?(?:focus(?: on)?|put the cursor in|place the cursor in|move the caret to)\s+(.+)$/i.exec(destination);
   const chatRequest = destination.replace(/^(?:please\s+)?(?:switch(?: to)?|navigate to|go to|open|select|click(?: on)?)\s+/i, '')
     .replace(/[.!?]\s+do not click send[.!?]?$/i, '');
@@ -351,6 +352,7 @@ function createFreefallExecution({ app, task, draftBody, signal, command, tabs, 
   const explicitSwitch=/^(?:(?:can you|please|could you|would you) )*(?:open|show|bring|select|switch|go to|activate|navigate to|move to)\b/.test(tabGoal);
 
   function opening() {
+    if (structuredDraft && !launchAttempted) return 'continue';
     if (literal || focus) return false;
     const goal = words(task).replace(/^(?:(?:can you|please|could you|would you) )*(?:open|start|launch|go to) (?:the )?/, '');
     if (goal === words(task)) return false;
@@ -385,7 +387,8 @@ function createFreefallExecution({ app, task, draftBody, signal, command, tabs, 
 
   function requestedEditor(items) {
     if (structuredDraft && /^(?:the )?empty editor$/i.test(String(fieldRequest || '').trim())) {
-      const candidates = items.filter(item => editable(item) && item.actions.includes('SetValue') && empty(item.value));
+      const candidates = items.filter(item => editable(item) && item.actions.includes('SetValue') && empty(item.value) &&
+        !/\b(search|filter|rename|password|address bar)\b/i.test(item.name));
       if (candidates.length !== 1) throw Error(candidates.length ? 'Destination unclear' : 'Field unavailable');
       return candidates[0];
     }
@@ -404,7 +407,7 @@ function createFreefallExecution({ app, task, draftBody, signal, command, tabs, 
     if (!items || opening() === 'only') {
       const id=nextId++;
       latest=new Map([[id,{application:true}]]);
-      return {press:opening()==='only'?id:undefined,controls:[{id,operation:'press',role:'button',name:'Open '+(installed?.product || app),
+      return {press:opening()==='only'||structuredDraft?id:undefined,controls:[{id,operation:'press',role:'button',name:'Open '+(installed?.product || app),
         value:items ? '[already open]' : '',group:'Applications'}]};
     }
     const chat = literal ? navigate && !openedChat : !focus;

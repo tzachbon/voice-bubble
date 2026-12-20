@@ -67,7 +67,7 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
         const receipt=turn.dispatch(brief?{...input,brief:true,goal:undefined}:input);
         return brief && receipt.ok ? {...receipt,brief:true} : receipt;
       },
-      obsolete:turn.obsolete,
+      obsolete:turn.obsolete,steps:turn.steps,
       stop(){if(connection===key)turn.stop();},
     };
   }
@@ -130,7 +130,7 @@ function orchestrator({worker,read,current=()=>true,timeout=150000,metric=()=>{}
               Object.assign(job,{app,goal,subject});
             }
             const {app,goal,subject}=job;
-            const result=await lane.request(lane.token,{id,mode,task,app,goal,subject,brief,delegated:true,detailed:true,...(job.draftId && {draftId:job.draftId}),...(job.early && {early:true})});
+            const result=await lane.request(lane.token,{id,mode,task,app,goal,subject,brief,delegated:true,detailed:true,...(job.draftId && {draftId:job.draftId,...(job.after && {launchAttempted:true})}),...(job.early && {early:true})});
             if (!job.stopped && current() && !closed) {
               outcome=outcomeFor(job,result);
               if (brief && outcome==='task complete' && typeof result.reply==='string')

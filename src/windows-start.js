@@ -9,7 +9,7 @@ async function query(params,signal) {
   try {
     ({stdout}=await run(path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe'),
     ['-NoProfile','-NonInteractive','-Command',script],
-    {env:{...process.env,VB_PIDS:'',VB_LINK:'',VB_AUMID:'',...params},signal,timeout:5000,windowsHide:true}));
+    {env:{...process.env,VB_PIDS:'',VB_USERAPP:'',VB_LINK:'',VB_AUMID:'',...params},signal,timeout:5000,windowsHide:true}));
   } catch (err) {
     signal?.throwIfAborted();
     if (err.stderr?.includes('Ambiguous target')) throw Error('Ambiguous target');
@@ -27,15 +27,17 @@ async function startApp(app,signal) {
   if(matches.length>1)throw Error('Ambiguous target');
   const entry=matches[0];
   if(!entry)return null;
+  const allowedRoots=entry.userApp?[path.join(process.env.LOCALAPPDATA,'Programs')]:roots;
   const file=await fs.realpath(entry.path);
-  if(file.toLowerCase()!==entry.path.toLowerCase()||!roots.some(root=>file.toLowerCase().startsWith(root.toLowerCase()+'\\')))return null;
+  if(file.toLowerCase()!==entry.path.toLowerCase()||!allowedRoots.some(root=>file.toLowerCase().startsWith(root.toLowerCase()+'\\')))return null;
   if(!require('./freefall-execution').validApp(entry.name))return null;
-  if(!entry.aumid && (await fs.realpath(entry.link)).toLowerCase()!==entry.link.toLowerCase())return null;
-  entry.open=()=>query(entry.aumid?{VB_AUMID:entry.aumid,VB_FILE:file}:
+  if(!entry.aumid && !entry.userApp && (await fs.realpath(entry.link)).toLowerCase()!==entry.link.toLowerCase())return null;
+  entry.open=()=>query(entry.userApp?{VB_USERAPP:'1',VB_FILE:file,VB_PRODUCT:entry.product,VB_DIGEST:entry.digest}:
+    entry.aumid?{VB_AUMID:entry.aumid,VB_FILE:file}:
     {VB_LINK:entry.link,VB_FILE:file,VB_DIGEST:entry.digest},signal);
   const client=file.replace(/\.exe$/i,'Client.exe');
   // Associate a separate UI only by verified process path and product, never a title.
-  const linked=entry.aumid?null:await fs.realpath(client).catch(()=>null);
+  const linked=entry.aumid||entry.userApp?null:await fs.realpath(client).catch(()=>null);
   entry.matchWindows=async windows=>{
     const candidates=windows.filter(w=>typeof w.app_name==='string' && [file,client].some(p=>path.basename(p).toLowerCase()===w.app_name.toLowerCase()));
     if(!candidates.length)return [];

@@ -86,6 +86,106 @@ test('two drafts remain recoverable and clearing prevents queued insertion',asyn
   tools.cancel();
 });
 
+test('a late transcript cannot launch again after the structured draft took ownership',async()=>{
+  const {voiceTurn}=require('../src/voice-turn');
+  const calls=[];
+  const turn=voiceTurn({submit(job){calls.push(job);return {ok:true,id:'1'};}});
+  turn.dispatch({app:'T3 Code',task:'Draft in empty editor',goal:'draft',draftId:'a'});
+  turn.hear({text:'Open Titri and write my feedback',turnId:1,final:true});
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].goal,'draft');
+});
+
+test('Windows Notepad fallback creates one new document without targeting existing tabs or calling a planner',
+  {skip:process.platform!=='win32'},async()=>{
+    const {localAgent}=require('../src/device');
+    const drafts=require('../src/working-drafts').workingDrafts(()=>{});
+    const settings={voice:'codex',computer:true,freefallProvider:'9router',handsFree:true,routineActions:true,allowDuringGames:true};
+    const writes=[];
+    const session=localAgent({app:{getPath:()=>'.'},screen:{getDisplayMatching:()=>({})}},{getBounds:()=>({})},
+      settings,()=>true,{drafts,command:async()=>assert.fail('unexpected native edit'),
+      freefall:{canRunFreefall:async()=>assert.fail('unexpected planner')},
+      writeNote:async(dir,text,signal,list)=>{
+        assert.equal(typeof list,'function');
+        writes.push(text);
+        return {outcome:'draft retained',reply:'Window not verified'};
+      }});
+    const result=await session.request(session.token,{mode:'act',id:'1'.repeat(32),app:'Notepad',
+      delegated:true,detailed:true,goal:'draft',task:'Draft in empty editor',draftId:drafts.save('English prompt')});
+    assert.deepEqual(writes,['English prompt']);
+    assert.equal(result.outcome,'draft retained');
+    session.end();
+  });
+
+test('deferred desktop results survive another completion while the caller is speaking',async()=>{
+  const {tools,hear,spoken}=setup();
+  hear('Another thing',1,false);
+  await tools.run('act','Select Foo','Editor',{goal:'selection'});
+  await tools.run('act','Focus Body','Editor',{goal:'focus'});
+  await next();await next();
+  assert.equal(spoken.length,0);
+  hear('Another thing.',1,true);
+  assert.equal(spoken.length,2);
+  tools.cancel();
+});
+
+test('copyable English revision survives the draft limit without evicting a pending body',async()=>{
+  const drafts=require('../src/working-drafts').workingDrafts(()=>{});
+  const first=drafts.save('first');drafts.pending(first,true);
+  for(let i=1;i<20;i++)drafts.pending(drafts.save(String(i)),true);
+  const visible=[];
+  const session={drafts,showDraft:id=>visible.push(drafts.get(id)),cancel(){}};
+  const tools=codexTools(session,{computer:true,voice:'codex',freefallProvider:'9router'},()=>true,()=>{});
+  const result=await tools.run('act','Prepare a draft',undefined,{goal:'draft',draftText:'English revision'});
+  await next();
+  assert.equal(drafts.get(first),'first');
+  assert.equal(drafts.forJob(result.id),'English revision');
+  assert.deepEqual(visible,['English revision']);
+  tools.cancel();
+});
+
+test('compound spoken launch is only progress and the fallback reuses the unsent draft',async()=>{
+  const calls=[],spoken=[],drafts=require('../src/working-drafts').workingDrafts(()=>{});
+  const session={drafts,cancel(){},request:async(_,req)=>{
+    calls.push(req);
+    return req.goal==='app'?{outcome:'control verified',evidence:'app'}:{outcome:'controls unavailable'};
+  }};
+  const tools=codexTools(session,{computer:true,voice:'codex',freefallProvider:'9router',handsFree:true,routineActions:true},()=>true,()=>{});
+  tools.setAppendText(text=>spoken.push(text));
+  tools.onUserSpeech({text:'Open Titri and',turnId:1,final:false});
+  await next();
+  assert.equal(calls[0].app,'T3 Code');
+  tools.onUserSpeech({text:'Open Titri and write a prompt in English',turnId:1,final:true});
+  assert.deepEqual(spoken,[]);
+  const a=await tools.run('act','Draft in empty editor','T three',{goal:'draft',draftText:'Keep this exact body.'});
+  await next();
+  assert.equal(calls[1].launchAttempted,true);
+  assert.equal(calls[1].app,'T3 Code');
+  const b=await tools.run('act','Draft in empty editor','Notepad',{goal:'draft',reuseDraft:true});
+  await next();
+  assert.equal(drafts.forJob(b.id),drafts.forJob(a.id));
+  assert.ok(drafts.forJob(b.id));
+  assert.equal(calls[2].app,'Notepad');
+  const repeated=await tools.run('act','Draft in empty editor','Notepad',{goal:'draft',reuseDraft:true});
+  assert.equal(repeated.ok,false);
+  assert.equal(calls.length,3);
+  assert.ok(!JSON.stringify(calls).includes('Keep this'));
+  drafts.clear();
+  assert.equal((await tools.run('act','Draft in empty editor','Editor',{goal:'draft',reuseDraft:true})).ok,false);
+  tools.cancel();
+});
+
+test('draft completion waits for the speaker and does not announce an intermediate launch',async()=>{
+  const {tools,hear,spoken}=setup();
+  hear('While you do that',1,false);
+  await tools.run('act','Select Preferences','Editor',{goal:'selection'});
+  await next();
+  assert.equal(spoken.length,0);
+  hear('While you do that, listen.',1,true);
+  assert.equal(spoken.length,1);
+  tools.cancel();
+});
+
 test('a Windows retry can reach the desktop even without a model tool call',async()=>{
   const {hear,calls}=setup();
   hear('Try to open Notepad in Windows.',1,true);

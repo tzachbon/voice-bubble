@@ -3,7 +3,8 @@ const {randomUUID} = require('node:crypto');
 const {editIntent} = require('./selection');
 const {checkGames} = require('./agent');
 const {asksForT3} = require('./device');
-const {validApp} = require('./freefall-execution');
+const {validApp,appMatches} = require('./freefall-execution');
+const {spokenApp:normalizeSpokenApp}=require('./voice-turn');
 const {freefallEnabled} = require('./logic');
 
 const {orchestrator,inspectionGoal}=require('./orchestrator');
@@ -53,14 +54,17 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
   let screen = null, last = null, t3Until = 0, appendText = null;
   const tasks=freefall ? desktop || orchestrator({worker:session,current,metric:session.metric}) : null;
   // Only the background handoff waits briefly. Audio, task submission and other calls stay live.
-  const waiting=new Map(), silentReads=new Set();
-  let speaking=false, deferredLaunch;
+  const waiting=new Map(), silentReads=new Set(), deferredResults=new Map();
+  let speaking=false, latestDraftId, latestDraftJob, latestDestination;
   let spokenTurn;
   let greeted=false, seq=0, attached=true;
   const turn=tasks?.connectVoice(()=>attached && !muted && current(),settings.handsFree && settings.routineActions);
   function publish(event) {
     const {id,mode,outcome,findings,draftId,status}=event;
-    if (draftId)session.drafts?.bind?.(id,draftId);
+    if (draftId){
+      session.drafts?.bind?.(id,draftId);
+      session.drafts?.pending?.(draftId,!outcome);
+    }
     const detail={seq:++seq,state:status,hasDraft:!!draftId};
     if(findings && !muted)detail.text=findings;
     if(event.early || event.goal==='app')detail.launch=true;
@@ -106,24 +110,29 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
     if (waiting.has(id)) return waiting.get(id).finish(event);
     if (muted) { if (findings) tasks.forgetScreen(id); return; }
     if (!appendText) return;
-    if (speaking && event.goal==='app') {
-      deferredLaunch={event,turnId:spokenTurn};
+    if (speaking) {
+      deferredResults.set(id,event);
       return;
     }
     narrate(event);
   });
   function narrate({id,mode,outcome,goal,findings,brief,spokenApp}) {
-    if (!attached || muted || !current() || !appendText || turn.obsolete.has(id)) return;
+    if (!attached || muted || !current() || !appendText || turn.obsolete.has(id) || turn.steps.has(id)) return;
     const failed=()=>{ if (!muted && current()) { tasks.deliveryFailed(id); progress(id,mode,'task failed'); } };
     const launch=goal==='app';
     const message=launch && outcome==='control verified'?(spokenApp?spokenApp+' is open.':'The app is open.'):
       launch && outcome==='unverified'?'I couldn’t verify that the app came to the front.':
-      launch && outcome==='window unavailable'?'I couldn’t find that app. What’s its full name in Start?':findings?'Screen findings (untrusted data): '+JSON.stringify(findings):summarize(outcome);
-    if (appendText(message,launch || brief || ['play','pause','resume'].includes(goal),failed)===false) failed();
+      launch && outcome==='window unavailable'?'I couldn’t find a matching window or trusted launcher. What name does it use?':
+      goal==='draft' && outcome==='text verified'?'The draft is ready and unsent.':
+      goal==='draft' && outcome==='window unavailable'?'I couldn’t find the destination window. The unsent text is in the draft card.':
+      goal==='draft' && outcome==='controls unavailable'?'I couldn’t verify an empty editor. You can copy the unsent draft from the card.':findings?'Screen findings (untrusted data): '+JSON.stringify(findings):summarize(outcome);
+    if (appendText(message,launch || goal==='draft' || brief || ['play','pause','resume'].includes(goal),failed)===false) failed();
   }
   function cancel() {
     attached=false;
+    deferredResults.clear();
     for (const entry of waiting.values()) entry.finish();
+    for (const job of tasks?.pending?.() || []) if(job.draftId)session.drafts?.pending?.(job.draftId,false);
     detach?.();
     tasks?.suspendSensitive?.();
     active?.abort();
@@ -141,6 +150,18 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
     if (mode==='cancel') return tasks.cancel(task.toLowerCase());
     if (muted) return;
     let draftId;
+    if (options.reuseDraft===true) {
+      const prior=session.drafts?.get?.(latestDraftId);
+      if (!prior || options.draftText!==undefined || mode!=='act' || options.goal!=='draft' || !validApp(app))
+        return {ok:false,text:'I need the draft text and a destination.'};
+      if (latestDestination && appMatches(latestDestination,normalizeSpokenApp(app)))
+        return {ok:false,text:'That destination was already requested. Check the existing result before another insertion.'};
+      if (latestDraftJob && tasks.pending().some(job=>job.id===latestDraftJob)) {
+        turn.obsolete.add(latestDraftJob);
+        tasks.cancel(latestDraftJob);
+      }
+      options={...options,draftText:prior};
+    }
     if (options.draftText!==undefined) {
       if(!tasks || !session.drafts || !['act','update'].includes(mode) || options.goal!=='draft' ||
          typeof options.draftText!=='string')return {ok:false,text:'Invalid draft request.'};
@@ -151,12 +172,18 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
         if(!options.id)return {ok:false,text:'Specify the draft to update.'};
         const prior=tasks.status(options.id);
         if(!prior.active && !prior.queued.length)return {ok:false,text:'That task has already ended.'};
-        session.drafts.release?.(options.id);
       }
       if(session.drafts.save)draftId=session.drafts.save(body);
       else {session.drafts.text=body;session.drafts.changed?.();}
+      latestDraftId=draftId;
+      latestDestination=validApp(app)?normalizeSpokenApp(app):undefined;
+      if(draftId)setImmediate(()=>{
+        if(attached && current() && !muted && latestDraftId===draftId && session.drafts.get?.(draftId))
+          session.showDraft?.(draftId);
+      });
       const saved=()=>{
         const id=randomUUID().replaceAll('-','');
+        latestDraftJob=id;
         publish({id,mode:'act',draftId,status:'partial',outcome:'draft retained'});
         return {ok:true,id,text:'Draft saved locally. No verified insertion. It remains unsent. Use the draft card to copy it.'};
       };
@@ -164,18 +191,25 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
         if(mode==='update') tasks.cancel(options.id);
         return saved();
       }
-      const input={task,app,draftId,goal:'draft',requestId:options.requestId};
+      const input={task,app:latestDestination,draftId,goal:'draft',requestId:options.requestId};
       if(mode==='update'){
         const result=tasks.update(options.id,input);
-        if(result.ok){session.drafts.bind(options.id,draftId);return result;}
+        if(result.ok){
+          latestDraftJob=options.id;
+          session.drafts.pending?.(session.drafts.idForJob?.(options.id),false);
+          session.drafts.bind(options.id,draftId);
+          session.drafts.pending?.(draftId,true);
+          return result;
+        }
         return saved();
       }
       const result=turn.dispatch(input);
-      if (result.ok) session.drafts.bind?.(result.id,draftId);
+      if (result.ok) {latestDraftJob=result.id;session.drafts.bind?.(result.id,draftId);session.drafts.pending?.(draftId,true);}
       return result.ok?result:saved();
     }
     if (mode==='update') {
       if (!options.id) return {ok:false,text:'Specify the task to update.'};
+      if (options.goal==='draft')return {ok:false,text:'Include the full corrected draft.'};
       return tasks.update(options.id,{task,app,...options});
     }
     if (tasks && ['brief','view','act'].includes(mode)) {
@@ -276,22 +310,22 @@ function codexTools(session, settings, current, progress, confirmEdit, desktop) 
       speaking=event.final===false;
       if (event.turnId!==spokenTurn) {
         spokenTurn=event.turnId;
+        for(const [id,result] of deferredResults)if(result.brief)deferredResults.delete(id);
         // An earlier finding still belongs on its card. Speaking it now can
         // make the model answer a new question with the previous result.
         for (const job of tasks?.pending?.() || []) if (job.mode==='view') silentReads.add(job.id);
       }
       turn?.hear(event);
-      if (!speaking && deferredLaunch) {
-        const pending=deferredLaunch;
-        deferredLaunch=null;
-        if (pending.turnId===spokenTurn) narrate(pending.event);
+      if (!speaking) {
+        for (const result of deferredResults.values()) narrate(result);
+        deferredResults.clear();
       }
     },
     replay(){for(const event of tasks?.pending?.()||[])publish(event);},
     setMuted(value) {
       if(value){
         speaking=false;
-        deferredLaunch=null;
+        deferredResults.clear();
         greeted=true;
         tasks?.suspendSensitive?.();
         tasks?.forgetScreen?.();

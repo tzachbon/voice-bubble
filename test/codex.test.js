@@ -294,3 +294,19 @@ test('a ready call requests one spoken greeting as a developer event, never as u
   assert.equal(events[0].params.role,'developer');
   assert.match(events[0].params.text,/greeting/);
 });
+
+test('requested fallback crosses the Codex boundary without repeating the draft body',async t=>{
+  const calls=[];
+  const f=fixture({modes:['act'],requiresTargetApp:true,orchestrated:true,
+    async run(mode,task,app,options){calls.push({app,options});return {ok:true,text:'Accepted'};}});
+  t.after(()=>f.controller.abort());
+  f.begin();f.notify();f.reply(5,{});await f.answer;
+  for(const [index,extra] of [{},{draftText:'conflicting body'}].entries()){
+    f.emit({id:91+index,method:'item/tool/call',params:{threadId:'ours',callId:'fallback'+index,tool:'voice_bubble',
+      arguments:{mode:'act',goal:'draft',task:'Draft in empty editor',app:'Notepad',reuseDraft:true,...extra}}});
+  }
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].options.reuseDraft,true);
+  assert.equal(calls[0].options.draftText,undefined);
+});

@@ -27,7 +27,19 @@ if ($env:VB_AUMID) {
   Start-Process -FilePath "$env:SystemRoot\explorer.exe" -ArgumentList ('shell:AppsFolder\'+$app.AppID)
   exit
 }
-# Only machine-installed Start entries, never a command or argument from the model.
+# User shortcuts are discovery hints only. Launch the verified binary directly.
+$userRoot=[Environment]::GetFolderPath('LocalApplicationData')+'\Programs\'
+if ($env:VB_USERAPP) {
+  $item=Get-Item -LiteralPath $env:VB_FILE
+  if (!$item.FullName.StartsWith($userRoot,[StringComparison]::OrdinalIgnoreCase) -or
+      $item.Extension -ne '.exe' -or $item.VersionInfo.ProductName -ne $env:VB_PRODUCT -or
+      $item.BaseName -ne $env:VB_PRODUCT -or
+      (Get-AuthenticodeSignature -LiteralPath $item.FullName).Status -ne 'Valid' -or
+      (Get-FileHash -LiteralPath $item.FullName).Hash -ne $env:VB_DIGEST) {throw 'Target changed'}
+  Start-Process -FilePath $item.FullName -WorkingDirectory $item.DirectoryName
+  exit
+}
+# Machine-wide entries retain their original ownership and ACL checks.
 if ($env:VB_LINK) {
   $item=Get-Item -LiteralPath $env:VB_LINK
   $root=[Environment]::GetFolderPath('CommonPrograms')+'\'
@@ -57,6 +69,18 @@ $items=@(Get-ChildItem -LiteralPath ([Environment]::GetFolderPath('CommonProgram
   $item=Get-Item -LiteralPath $file -ErrorAction SilentlyContinue
   if (!$item -or !$item.VersionInfo.ProductName -or ($item.VersionInfo.ProductName -replace '\s','') -ne ($label -replace '\s','')) { return }
   [pscustomobject]@{link=$link;digest=(Get-FileHash -LiteralPath $link).Hash;path=$item.FullName;name=$item.Name;product=$item.VersionInfo.ProductName;exact=$exact}
+})
+$items+=@(Get-ChildItem -LiteralPath ([Environment]::GetFolderPath('Programs')) -Recurse -File -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {
+  $label=$_.BaseName
+  $plain=$label -replace '[\s()]',''
+  $exact=$plain -eq $name
+  if (!$exact -and ($label -replace '\s+\((?:Nightly|Preview|Beta)\)$','' -replace '\s','') -ne $name) {return}
+  $shortcut=$shell.CreateShortcut($_.FullName)
+  $file=$shortcut.TargetPath
+  if ($shortcut.Arguments -or !$file.StartsWith($userRoot,[StringComparison]::OrdinalIgnoreCase) -or $file -notmatch '^[a-z]:\\[^:]+\.exe$') {return}
+  $item=Get-Item -LiteralPath $file -ErrorAction SilentlyContinue
+  if (!$item -or $item.BaseName -ne $label -or $item.VersionInfo.ProductName -ne $label) {return}
+  [pscustomobject]@{userApp=$true;digest=(Get-FileHash -LiteralPath $item.FullName).Hash;path=$item.FullName;name=$item.Name;product=$label;exact=$exact}
 })
 $apps=@(Get-StartApps | Where-Object { ($_.Name -replace '\s','') -eq $name })
 if ($apps.Count -gt 1) {throw 'Ambiguous target'}

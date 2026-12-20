@@ -693,3 +693,28 @@ test('an interrupted launch cannot dispatch while looking for the target',async(
 test('Windows Start catalog parses in the bundled Windows PowerShell', {skip:process.platform!=='win32'},async()=>{
   assert.equal(await require('../src/windows-start').startApp('VoiceBubbleNonexistentTestFixture9'),null);
 });
+
+test('a missing draft destination launches once and still requires exact text readback',async()=>{
+  const f=fixture({app:'Editor',fieldName:'Body'});
+  f.windows.shift();
+  let opens=0;
+  const execution=createFreefallExecution({app:'Editor',task:'Draft in empty editor',draftBody:'Only the English prompt',
+    command:f.command,resolveApp:async()=>({path:'Editor.exe',name:'Editor.exe',
+      open:async()=>{opens++;f.windows.unshift(f.target);return {window:f.target};}})});
+  const launch=await execution.observe();
+  assert.ok(launch.press);
+  assert.deepEqual(await execution.execute({action:'click',id:launch.press}),{done:false});
+  assert.equal(execution.result,undefined);
+  const form=await execution.observe();
+  await execution.execute({action:'type',id:form.controls[0].id,text:'draft'});
+  assert.equal(execution.result.outcome,'text verified');
+  assert.equal(f.value,'Only the English prompt\n');
+  assert.equal(opens,1);
+  assert.equal(f.sends,0);
+});
+
+test('a preceding launch cannot be replayed just because the editor is missing',async()=>{
+  const execution=createFreefallExecution({app:'Editor',task:'Draft in empty editor',draftBody:'English',launchAttempted:true,
+    command:async()=>[],resolveApp:async()=>({path:'Editor.exe',name:'Editor.exe'})});
+  await assert.rejects(execution.observe(),/No such window/);
+});

@@ -346,6 +346,9 @@ ipcMain.handle('bubble:begin', ({ sender, senderFrame }) => {
     settings.memory && 'Approved preferences:\n' + settings.memory].filter(Boolean).join('\n');
   if (settings.voice === 'codex') {
     session.resultJobs=new Set();
+    session.showDraft=id=>{
+      if(current() && !session.muted && bubble?.isVisible())resultCard.open(bubble,()=>drafts.get(id));
+    };
     session.codex = require('./codex-tools').codexTools(session,settings,current,
       (id,mode,outcome,detail) => {
         if (!current())return;
@@ -387,13 +390,14 @@ ipcMain.on('bubble:ready',(e,token,allow)=>{
 });
 ipcMain.on('bubble:result',(e,token,id)=>{
   if(device?.token!==token || !device?.resultJobs?.has(id) || !trustedPage(e.sender,e.senderFrame))return;
-  resultCard.open(bubble,()=>drafts.forJob(id));
+  const draftId=drafts.idForJob(id);
+  if(draftId)resultCard.open(bubble,()=>drafts.get(draftId));
 });
 ipcMain.on('bubble:codex-mute',(e,token,muted)=>{
   if (device?.codex && token === device.token && typeof muted === 'boolean' && trustedPage(e.sender,e.senderFrame)) {
     device.muted=muted;
     device.codex.setMuted(muted);
-    if(muted)screenContext?.clear();
+    if(muted){screenContext?.clear();resultCard.close();}
     else if(device.ready)void prepareScreen(device);
   }
 });

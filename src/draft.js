@@ -154,7 +154,7 @@ async function insertDraft(text, { command, signal, progress, approve, focusOnly
   throw Error('Unverified');
 }
 
-async function openNote(directory, text, signal) {
+async function openNote(directory, text, signal, listWindows) {
   if (process.platform !== 'win32') throw Error('Draft unavailable');
   signal.throwIfAborted();
   fs.mkdirSync(directory, {recursive:true});
@@ -165,6 +165,23 @@ async function openNote(directory, text, signal) {
     child.once('error', reject);
     child.once('spawn', () => { child.unref(); resolve(); });
   });
+  if (listWindows) {
+    // Never type over a tab. The file is exclusively created, and Windows
+    // must show this exact new document before we report it as visible.
+    const name=path.basename(file,'.txt');
+    const deadline=Date.now()+4500;
+    do {
+      const windows=await listWindows();
+      signal.throwIfAborted();
+      if (windows.some(w=>w.visible && !w.minimized && /^notepad(?:\.exe)?$/i.test(w.app_name) &&
+          [name,name+'.txt'].includes(w.title?.split(' - ')[0]))) {
+        if (fs.readFileSync(file,'utf8')!==text)throw Error('Unverified');
+        return {outcome:'text verified',reply:'The unsent draft is open in a new Notepad document.'};
+      }
+      await wait(125,undefined,{signal});
+    } while(Date.now()<deadline);
+    return {outcome:'draft retained',reply:'I saved a new file but couldn’t verify the Notepad window.'};
+  }
   return 'I saved a new text file in Voice Bubble’s Drafts folder and launched Notepad.';
 }
 

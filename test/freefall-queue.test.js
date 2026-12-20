@@ -356,7 +356,7 @@ test('Freefall tells the caller why a job failed without sending private reply t
   assert.equal(f.calls[1].req.brief,true);
 });
 
-test('spoken update acknowledges immediately and hands the findings back to the voice model',windowsFreefall,async()=>{
+test('spoken update skips canned filler and hands the findings back to the voice model',windowsFreefall,async()=>{
   const work=pending();
   const queue=queueFixture({settings:freefallSettings,request:()=>work.promise});
   const voice=codexFixture(queue.tools);
@@ -364,7 +364,7 @@ test('spoken update acknowledges immediately and hands the findings back to the 
   await voice.answer;
   try {
     const start=voice.sent.find(m=>m.method==='thread/realtime/start').params;
-    assert.equal(start.delegationAckFiller,true);
+    assert.equal(start.delegationAckFiller,false);
     assert.match(start.prompt,/status update/i);
     assert.match(start.prompt,/paraphrase/i);
     voice.emit({id:92,method:'item/tool/call',params:{threadId:'ours',tool:'voice_bubble',callId:'fresh',
